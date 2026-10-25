@@ -1,6 +1,6 @@
 # Validation — 26 October 2026
 
-Test host: Apple Silicon, macOS 27.0.1, three displays arranged as two upper displays and one lower-right display. The app bundle is locally signed. The current build is 1.0.1 (2).
+Test host: Apple Silicon, macOS 27.0.1, three displays arranged as two upper displays and one lower-right display. The app bundle is locally signed. Version 1.0.1 (2) passed the native cover/authentication checks below. Version 1.0.2 (4) contains the subsequent authentication-presentation refinement; its final native visual check is pending.
 
 ## Automated checks
 
@@ -41,4 +41,8 @@ Independent fresh 1280×720 renders at 0, 30 and 90 seconds were compared on a 2
 - A menu-bar-only launch was checked in-session. An actual logout/login cycle for the login item was not performed.
 - Ordinary application overlays are not an OS security boundary. Compatibility evidence applies to the tested native macOS per-app Computer Use route.
 
-The native Touch ID/Mac-password handoff is recorded separately after the user completes the system prompt; no credential is collected by the agent or app.
+## Native authentication and presentation
+
+The user confirmed that macOS Touch ID/Mac-password authentication successfully dismissed the protected veil in 1.0.1. They then reported that Dock and menu bar became visible while the authentication prompt was presented.
+
+The initial 1.0.2 trial hid Dock/menu bar with AppKit presentation options for the entire cover session, but a Calculator-control attempt timed out. The final 1.0.2 (4) implementation scopes presentation options to the authentication challenge only, restoring them on completion, cancellation, OS lock/sleep, display changes and termination. Ordinary cover operation retains the previously tested window behavior. A user-visible prompt check remains pending; no credential is collected by the agent or app.

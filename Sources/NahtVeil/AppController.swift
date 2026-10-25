@@ -36,6 +36,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private var diagnosticsPending = false
     private var authenticating = false
     private var authorizedQuit = false
+    private var previousPresentation: NSApplication.PresentationOptions?
     private let authentication = AuthenticationGate()
     private var hotKeyStatus: OSStatus = -1
     private var hotKey: EventHotKeyRef?
@@ -131,13 +132,17 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         guard force || (overlayVisible && requireAuthentication) else { action(); return }
         guard !authenticating else { return }
         authenticating = true; errorMessage = nil; lastReason = "authentication-pending"; writeDiagnostics()
-        // Let the system-owned authentication prompt appear above ordinary cover windows.
+        previousPresentation = NSApp.presentationOptions
+        NSApp.presentationOptions = NSApp.presentationOptions
+            .subtracting([.autoHideDock, .autoHideMenuBar]).union([.hideDock, .hideMenuBar])
+        // Presentation mode keeps Dock/menu bar hidden while the system prompt is above the cover.
         windows.forEach { $0.level = .floating }
         NSApp.activate(ignoringOtherApps: true)
         authentication.authenticate(reason: t("Allow access to your desktop behind NahtVeil.", "Cho phép truy cập màn hình phía sau NahtVeil."),
             cancelTitle: t("Keep Veil", "Giữ lớp phủ")) { [weak self] success, message in
                 guard let self else { return }
                 self.authenticating = false
+                self.restorePresentation()
                 self.windows.forEach { $0.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) }
                 if success { self.lastReason = "authentication-approved"; action() }
                 else {
@@ -168,6 +173,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     }
     func hideOverlay(reason: String = "escape") {
         authenticating = false; authentication.cancel()
+        restorePresentation()
         guard overlayVisible else { return }
         overlayVisible = false; lastDismissal = ProcessInfo.processInfo.systemUptime; lastReason = reason
         animationTimer?.invalidate(); animationTimer = nil; cachedFrame = nil; cachedFrameKey = ""
@@ -198,6 +204,10 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         for w in windows { w.orderOut(nil); w.close() }
         windows.removeAll()
     }
+    private func restorePresentation() {
+        if let previousPresentation { NSApp.presentationOptions = previousPresentation }
+        previousPresentation = nil
+    }
     /// One shared frame per tick gives every screen exactly the same scene/time.
     func sceneFrame(worldSize: NSSize) -> CGImage? {
         guard worldSize.width > 0, worldSize.height > 0 else { return nil }
@@ -217,6 +227,10 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     }
     private func screensChanged() {
         displayCount = NSScreen.screens.count
+        if authenticating {
+            authenticating = false; authentication.cancel(); restorePresentation()
+            lastReason = "display-change-cancelled-authentication"
+        }
         if overlayVisible { destroyWindows(); makeWindows() }
         writeDiagnostics()
     }
@@ -365,6 +379,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         authenticating = false; authentication.cancel()
         idleTimer?.invalidate(); animationTimer?.invalidate(); destroyWindows(); awake.release(); overlayVisible = false; writeDiagnostics()
+        restorePresentation()
         if let hotKey { UnregisterEventHotKey(hotKey) }; if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)

@@ -155,7 +155,8 @@ struct SettingsView: View {
                     Text(controller.t("Clicks and typing are held by the veil. Press ⌃⌘S or Esc to leave. This is not a security lock.", "Lớp phủ giữ click và phím gõ. Nhấn ⌃⌘S hoặc Esc để thoát. Đây không phải khóa bảo mật."))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text("1.0").font(.caption).foregroundStyle(.tertiary)
+                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                        .font(.caption).foregroundStyle(.tertiary)
                 }
                 if let error = controller.errorMessage {
                     Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
