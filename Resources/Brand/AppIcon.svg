@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>NahtVeil application icon</title>
+  <defs>
+    <linearGradient id="midnight" x1="160" y1="90" x2="805" y2="940" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#303B63"/><stop offset=".5" stop-color="#1B2343"/><stop offset="1" stop-color="#10162D"/>
+    </linearGradient>
+    <linearGradient id="veil" x1="310" y1="228" x2="670" y2="804" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8F9FE5" stop-opacity=".45"/><stop offset="1" stop-color="#7375B8" stop-opacity=".23"/>
+    </linearGradient>
+    <linearGradient id="letter" x1="350" y1="344" x2="680" y2="700" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F4F2FF"/><stop offset=".5" stop-color="#CCD6FF"/><stop offset="1" stop-color="#92DFDC"/>
+    </linearGradient>
+    <filter id="tile-shadow" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#090D21" flood-opacity=".20"/></filter>
+  </defs>
+  <rect x="72" y="72" width="880" height="880" rx="198" fill="url(#midnight)" stroke="#ABB9F8" stroke-opacity=".16" stroke-width="2" filter="url(#tile-shadow)"/>
+  <polygon points="576,228 416,228 416,260 352,260 352,292 304,292 304,340 272,340 272,404 240,404 240,628 272,628 272,692 304,692 304,740 368,740 368,772 432,772 432,804 608,804 608,772 672,772 672,740 720,740 720,708 752,708 752,644 720,644 720,676 688,676 688,708 624,708 624,740 448,740 448,708 384,708 384,676 336,676 336,612 304,612 304,420 336,420 336,356 368,356 368,324 432,324 432,292 576,292" fill="url(#veil)"/>
+  <polygon points="320,352 416,352 416,400 464,400 464,448 512,448 512,496 560,496 560,544 608,544 608,352 704,352 704,688 608,688 608,640 560,640 560,592 512,592 512,544 464,544 464,496 416,496 416,688 320,688" fill="#070D26" fill-opacity=".35"/>
+  <polygon points="320,344 416,344 416,392 464,392 464,440 512,440 512,488 560,488 560,536 608,536 608,344 704,344 704,680 608,680 608,632 560,632 560,584 512,584 512,536 464,536 464,488 416,488 416,680 320,680" fill="url(#letter)"/>
+  <polygon points="736,250 760,250 760,274 784,274 784,298 760,298 760,322 736,322 736,298 712,298 712,274 736,274" fill="#8AE4D9"/>
+  <rect x="784" y="346" width="16" height="16" fill="#BDB8F0" fill-opacity=".75"/>
+</svg>

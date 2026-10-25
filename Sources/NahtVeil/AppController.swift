@@ -1,0 +1,375 @@
+import AppKit
+import SwiftUI
+import Carbon
+import ServiceManagement
+import VeilCore
+
+final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
+    @Published var theme: VeilTheme { didSet { savePreferences(); refreshMenu() } }
+    @Published var brightness: Double { didSet { savePreferences() } }
+    @Published var idleMinutes: Int { didSet { savePreferences(); refreshMenu() } }
+    @Published var hideDock: Bool { didSet { savePreferences(); applyDockPolicy() } }
+    @Published var language: AppLanguage { didSet { savePreferences(); refreshMenu() } }
+    @Published var requireAuthentication: Bool { didSet { savePreferences() } }
+    @Published var iconStyle: IconStyle { didSet { savePreferences(); applyIcons() } }
+    @Published private(set) var overlayVisible = false
+    @Published private(set) var displayCount = NSScreen.screens.count
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var loginEnabled = false
+    @Published private(set) var loginNeedsApproval = false
+    private var ready = false
+    private var handledLaunchURL = false
+    private var windows: [CoverWindow] = []
+    private var settingsWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+    private var idleTimer: Timer?
+    private var lastDismissal = ProcessInfo.processInfo.systemUptime
+    private var epoch = ProcessInfo.processInfo.systemUptime
+    private(set) var sceneTime: TimeInterval = 0
+    private var animationTimer: Timer?
+    private var cachedFrame: CGImage?
+    private var cachedFrameKey = ""
+    private var lastReason = "launch"
+    private var blockedInputCount = 0
+    private var lastObservedIdleSeconds = 0.0
+    private var idleObservationTick = 0
+    private var diagnosticsPending = false
+    private var authenticating = false
+    private var authorizedQuit = false
+    private let authentication = AuthenticationGate()
+    private var hotKeyStatus: OSStatus = -1
+    private var hotKey: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private var observers: [NSObjectProtocol] = []
+    private let awake = AwakeLease()
+    private let preferences = UserDefaults.standard
+    private let diagnosticURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("NahtVeil/state.json")
+
+    override init() {
+        let d = UserDefaults.standard
+        theme = VeilTheme(rawValue: d.string(forKey: "theme") ?? "meteorShower") ?? .moonPond
+        brightness = d.object(forKey: "brightness") == nil ? 0.65 : min(1, max(0.15, d.double(forKey: "brightness")))
+        idleMinutes = d.object(forKey: "idleMinutes") == nil ? 5 : max(0, min(120, d.integer(forKey: "idleMinutes")))
+        hideDock = d.bool(forKey: "hideDock")
+        language = AppLanguage(rawValue: d.string(forKey: "language") ?? "en") ?? .english
+        requireAuthentication = d.bool(forKey: "requireAuthentication")
+        iconStyle = IconStyle(rawValue: d.string(forKey: "iconStyle") ?? "portalN") ?? .portalN
+        super.init()
+    }
+    func t(_ en: String, _ vi: String) -> String { language.text(en, vi) }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let launchEvent = NSAppleEventManager.shared().currentAppleEvent
+        let loginLaunch = LaunchContext.isLoginLaunch(launchEvent)
+        ready = true
+        applyDockPolicy()
+        if let icon = Bundle.main.image(forResource: "AppIcon") { NSApp.applicationIconImage = icon }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let image = Bundle.main.image(forResource: "MenuIcon") {
+            image.isTemplate = true; image.size = NSSize(width: 18, height: 18); statusItem?.button?.image = image
+        } else { statusItem?.button?.image = NSImage(systemSymbolName: "moon.stars", accessibilityDescription: "NahtVeil") }
+        statusItem?.button?.toolTip = "NahtVeil · ⌃⌘S"
+        applyIcons()
+        installHotKey(); refreshMenu(); refreshLogin()
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.screensChanged() })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "session-inactive") })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "system-sleep") })
+        observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "manual-lock") })
+        idleTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkIdle() }
+        RunLoop.main.add(idleTimer!, forMode: .common)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            if !self.handledLaunchURL && !loginLaunch && !CommandLine.arguments.contains("--background") { self.showSettings() }
+            self.writeDiagnostics()
+        }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if ready && !overlayVisible { showSettings() }
+        return false
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        handledLaunchURL = true
+        for url in urls where url.scheme == "nahtveil" {
+            switch url.host {
+            case "toggle": performAuthorized(force: requireAuthentication) { [weak self] in
+                guard let self else { return }
+                self.overlayVisible ? self.hideOverlay(reason: "url") : self.showOverlay(reason: "url")
+            }
+            case "show": performAuthorized(force: requireAuthentication) { [weak self] in self?.showOverlay(reason: "url") }
+            case "hide": requestDismiss(reason: "url")
+            case "settings": showSettings()
+            default: break
+            }
+        }
+        application.reply(toOpenOrPrint: .success)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    private func installHotKey() {
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+            guard let context else { return OSStatus(eventNotHandledErr) }
+            Unmanaged<AppController>.fromOpaque(context).takeUnretainedValue().toggleOverlay()
+            return noErr
+        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+        hotKeyStatus = RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | cmdKey),
+            EventHotKeyID(signature: 0x4E564C31, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        if hotKeyStatus != noErr { errorMessage = t("Control + Command + S is already in use. Quit the other app, then reopen NahtVeil.", "Control + Command + S đang được app khác dùng. Thoát app đó rồi mở lại NahtVeil.") }
+    }
+    @objc func toggleOverlay() {
+        overlayVisible ? requestDismiss(reason: "hotkey-or-menu") : showOverlay(reason: "hotkey-or-menu")
+    }
+    private func requestDismiss(reason: String) {
+        performAuthorized { [weak self] in self?.hideOverlay(reason: reason) }
+    }
+    private func performAuthorized(force: Bool = false, action: @escaping () -> Void) {
+        guard force || (overlayVisible && requireAuthentication) else { action(); return }
+        guard !authenticating else { return }
+        authenticating = true; errorMessage = nil; lastReason = "authentication-pending"; writeDiagnostics()
+        // Let the system-owned authentication prompt appear above ordinary cover windows.
+        windows.forEach { $0.level = .floating }
+        NSApp.activate(ignoringOtherApps: true)
+        authentication.authenticate(reason: t("Allow access to your desktop behind NahtVeil.", "Cho phép truy cập màn hình phía sau NahtVeil."),
+            cancelTitle: t("Keep Veil", "Giữ lớp phủ")) { [weak self] success, message in
+                guard let self else { return }
+                self.authenticating = false
+                self.windows.forEach { $0.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) }
+                if success { self.lastReason = "authentication-approved"; action() }
+                else {
+                    self.lastReason = "authentication-cancelled"
+                    if let message { self.errorMessage = message }
+                    if self.overlayVisible { self.windows.first?.makeKey() }
+                }
+                self.writeDiagnostics()
+            }
+    }
+    func showOverlay(reason: String = "preview") {
+        guard !overlayVisible, !sessionIsLocked() else { return }
+        overlayVisible = true; lastReason = reason; epoch = ProcessInfo.processInfo.systemUptime; sceneTime = 0
+        settingsWindow?.orderOut(nil)
+        if !awake.acquire() {
+            awake.release(); overlayVisible = false
+            errorMessage = t("Could not keep the display awake. The veil has not been started.", "Không thể giữ màn hình thức. Lớp phủ chưa được bật.")
+            showSettingsWindow(); writeDiagnostics(); return
+        }
+        makeWindows()
+        animationTimer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in
+            guard let self, self.overlayVisible else { return }
+            self.sceneTime = ProcessInfo.processInfo.systemUptime - self.epoch
+            self.windows.forEach { $0.contentView?.needsDisplay = true }
+        }
+        RunLoop.main.add(animationTimer!, forMode: .common)
+        refreshMenu(); writeDiagnostics()
+    }
+    func hideOverlay(reason: String = "escape") {
+        authenticating = false; authentication.cancel()
+        guard overlayVisible else { return }
+        overlayVisible = false; lastDismissal = ProcessInfo.processInfo.systemUptime; lastReason = reason
+        animationTimer?.invalidate(); animationTimer = nil; cachedFrame = nil; cachedFrameKey = ""
+        destroyWindows(); awake.release(); refreshMenu(); writeDiagnostics()
+        NSApp.hide(nil)
+    }
+    private func makeWindows() {
+        let screens = NSScreen.screens
+        guard let first = screens.first else { hideOverlay(reason: "no-displays"); return }
+        let world = DisplayLayout.union(of: screens.map(\.frame)) ?? first.frame
+        displayCount = screens.count
+        for (index, screen) in screens.enumerated() {
+            let w = CoverWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            w.controller = self; w.title = "NahtVeil · Display \(index + 1)"
+            w.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            w.isOpaque = true; w.backgroundColor = .black; w.hasShadow = false
+            w.hidesOnDeactivate = false; w.isReleasedWhenClosed = false; w.ignoresMouseEvents = false
+            w.contentView = CoverView(display: screen.frame, world: world, controller: self)
+            w.setFrame(screen.frame, display: true); windows.append(w); w.orderFrontRegardless()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let mouse = NSEvent.mouseLocation
+        let key = windows.first(where: { $0.frame.contains(mouse) }) ?? windows[0]
+        key.makeKey(); key.makeFirstResponder(key.contentView)
+    }
+    private func destroyWindows() {
+        for w in windows { w.orderOut(nil); w.close() }
+        windows.removeAll()
+    }
+    /// One shared frame per tick gives every screen exactly the same scene/time.
+    func sceneFrame(worldSize: NSSize) -> CGImage? {
+        guard worldSize.width > 0, worldSize.height > 0 else { return nil }
+        let key = "\(theme.rawValue)-\(brightness)-\(worldSize.width)-\(worldSize.height)-\(Int(sceneTime * 12))"
+        if key == cachedFrameKey { return cachedFrame }
+        let scale = min(1, 1920 / max(worldSize.width, worldSize.height))
+        let width = max(1, Int(ceil(worldSize.width * scale))), height = max(1, Int(ceil(worldSize.height * scale)))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return cachedFrame }
+        let previousContext = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        PixelSceneRenderer.draw(theme: theme, in: NSRect(x: 0, y: 0, width: width, height: height),
+            time: sceneTime, seed: 11, brightness: brightness)
+        NSGraphicsContext.current = previousContext
+        cachedFrame = context.makeImage(); cachedFrameKey = key
+        return cachedFrame
+    }
+    private func screensChanged() {
+        displayCount = NSScreen.screens.count
+        if overlayVisible { destroyWindows(); makeWindows() }
+        writeDiagnostics()
+    }
+    func handleCoverKey(_ event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 53 || (event.keyCode == kVK_ANSI_S && flags.contains([.control, .command])) {
+            requestDismiss(reason: "escape-or-shortcut")
+        } else { recordBlockedInput() }
+    }
+    func recordBlockedInput() {
+        blockedInputCount += 1
+        guard !diagnosticsPending else { return }
+        diagnosticsPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.diagnosticsPending = false; self?.writeDiagnostics()
+        }
+    }
+    private func sessionIsLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+        return session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+    private func checkIdle() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let locked = sessionIsLocked()
+        if overlayVisible && locked { hideOverlay(reason: "system-lock"); return }
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
+        lastObservedIdleSeconds = idle.isFinite ? max(0, min(86400, idle)) : 0
+        idleObservationTick += 1
+        if idleObservationTick % 5 == 0 { writeDiagnostics() }
+        if IdlePolicy.shouldActivate(idleSeconds: idle, now: now, delayMinutes: idleMinutes,
+            visible: overlayVisible, sessionLocked: locked, lastDismissal: lastDismissal) {
+            showOverlay(reason: "idle")
+        }
+    }
+    private func savePreferences() {
+        guard ready else { return }
+        preferences.set(theme.rawValue, forKey: "theme"); preferences.set(brightness, forKey: "brightness")
+        preferences.set(idleMinutes, forKey: "idleMinutes"); preferences.set(hideDock, forKey: "hideDock")
+        preferences.set(language.rawValue, forKey: "language"); writeDiagnostics()
+        preferences.set(requireAuthentication, forKey: "requireAuthentication")
+        preferences.set(iconStyle.rawValue, forKey: "iconStyle")
+    }
+    private func applyDockPolicy() {
+        guard ready else { return }
+        NSApp.setActivationPolicy(hideDock ? .accessory : .regular)
+    }
+    func iconImage(_ style: IconStyle) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: style.rawValue, withExtension: "icns", subdirectory: "Variants") else { return Bundle.main.image(forResource: "AppIcon") }
+        return NSImage(contentsOf: url)
+    }
+    private func applyIcons() {
+        guard ready else { return }
+        NSApp.applicationIconImage = iconImage(iconStyle)
+        if let url = Bundle.main.url(forResource: iconStyle.rawValue + "-MenuIcon", withExtension: "png", subdirectory: "Variants"),
+           let image = NSImage(contentsOf: url) {
+            if let retinaURL = Bundle.main.url(forResource: iconStyle.rawValue + "-MenuIcon@2x", withExtension: "png", subdirectory: "Variants"),
+               let data = try? Data(contentsOf: retinaURL), let rep = NSBitmapImageRep(data: data) {
+                rep.size = NSSize(width: 18, height: 18); image.addRepresentation(rep)
+            }
+            image.isTemplate = true; image.size = NSSize(width: 18, height: 18); statusItem?.button?.image = image
+        }
+    }
+    @objc func showSettings() {
+        if overlayVisible {
+            performAuthorized { [weak self] in self?.hideOverlay(reason: "settings"); self?.showSettingsWindow() }
+        } else { showSettingsWindow() }
+    }
+    private func showSettingsWindow() {
+        lastDismissal = ProcessInfo.processInfo.systemUptime
+        if settingsWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 760),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            w.title = "NahtVeil"; w.minSize = NSSize(width: 840, height: 680); w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView(controller: self))
+            w.center(); settingsWindow = w
+        }
+        settingsWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    }
+    func setLoginEnabled(_ enabled: Bool) {
+        do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        catch { errorMessage = error.localizedDescription }
+        refreshLogin()
+    }
+    private func refreshLogin() {
+        loginEnabled = [.enabled, .requiresApproval].contains(SMAppService.mainApp.status)
+        loginNeedsApproval = SMAppService.mainApp.status == .requiresApproval
+    }
+    func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
+    private func refreshMenu() {
+        guard ready else { return }
+        let menu = NSMenu()
+        let toggle = NSMenuItem(title: overlayVisible ? t("Hide Veil", "Tắt lớp phủ") : t("Show Veil", "Bật lớp phủ"),
+            action: #selector(toggleOverlay), keyEquivalent: "s")
+        toggle.target = self; toggle.keyEquivalentModifierMask = [.control, .command]; menu.addItem(toggle)
+        let themes = NSMenuItem(title: t("Scene", "Kiểu hiển thị"), action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for item in VeilTheme.allCases {
+            let entry = NSMenuItem(title: language.themeName(item), action: #selector(selectScene(_:)), keyEquivalent: "")
+            entry.target = self; entry.representedObject = item.rawValue; entry.state = item == theme ? .on : .off
+            sub.addItem(entry)
+        }
+        themes.submenu = sub; menu.addItem(themes)
+        menu.addItem(NSMenuItem.separator())
+        let settings = NSMenuItem(title: t("Settings…", "Cài đặt…"), action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self; menu.addItem(settings)
+        let quit = NSMenuItem(title: t("Quit NahtVeil", "Thoát NahtVeil"), action: #selector(quit), keyEquivalent: "q")
+        quit.target = self; menu.addItem(quit)
+        statusItem?.menu = menu
+        let root = NSMenu(); let appItem = NSMenuItem(); appItem.submenu = menu.copy() as? NSMenu
+        root.addItem(appItem); NSApp.mainMenu = root
+    }
+    @objc private func selectScene(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let value = VeilTheme(rawValue: raw) { theme = value; refreshMenu() }
+    }
+    @objc private func quit() {
+        performAuthorized { [weak self] in
+            self?.authorizedQuit = true; self?.hideOverlay(reason: "quit"); NSApp.terminate(nil)
+        }
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if LaunchContext.isSystemTermination(NSAppleEventManager.shared().currentAppleEvent) {
+            authorizedQuit = true; hideOverlay(reason: "system-termination"); return .terminateNow
+        }
+        if authorizedQuit || !overlayVisible || !requireAuthentication { return .terminateNow }
+        if authenticating { return .terminateCancel }
+        // Handle Dock Quit and ordinary system termination requests through the same gate.
+        performAuthorized { [weak self] in
+            self?.authorizedQuit = true; self?.hideOverlay(reason: "quit"); NSApp.terminate(nil)
+        }
+        return .terminateCancel
+    }
+    func writeDiagnostics() {
+        let frames = NSScreen.screens.map { ["x": $0.frame.minX, "y": $0.frame.minY, "width": $0.frame.width, "height": $0.frame.height] }
+        let state: [String: Any] = ["overlayVisible": overlayVisible, "theme": theme.rawValue,
+            "windowCount": windows.count, "displayFrames": frames, "powerAssertions": awake.ids.count,
+            "blockedInputCount": blockedInputCount, "hotKeyStatus": hotKeyStatus,
+            "idleMinutes": idleMinutes, "language": language.rawValue, "hideDock": hideDock,
+            "requireAuthentication": requireAuthentication, "authenticating": authenticating,
+            "observedIdleSeconds": lastObservedIdleSeconds,
+            "lastReason": lastReason, "updatedAt": ISO8601DateFormatter().string(from: Date())]
+        do {
+            try FileManager.default.createDirectory(at: diagnosticURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: state, options: [.prettyPrinted, .sortedKeys]).write(to: diagnosticURL, options: .atomic)
+        } catch { /* Diagnostics must never interrupt the overlay. */ }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        authenticating = false; authentication.cancel()
+        idleTimer?.invalidate(); animationTimer?.invalidate(); destroyWindows(); awake.release(); overlayVisible = false; writeDiagnostics()
+        if let hotKey { UnregisterEventHotKey(hotKey) }; if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
+    }
+}
