@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VeilCore
 
 struct ScenePreview: NSViewRepresentable {
     let theme: VeilTheme
@@ -125,6 +126,23 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
                     }.padding(.horizontal, 18).padding(.bottom, 12)
+                    if controller.requireAuthentication {
+                        Divider().opacity(0.4)
+                        settingRow(controller.t("Touch ID activation", "Cách bật Touch ID"), icon: "hand.point.up") {
+                            Picker("", selection: $controller.touchIDMode) {
+                                Text(controller.t("Click / any key first", "Click / phím bất kỳ trước")).tag(TouchIDActivation.interaction)
+                                Text(controller.t("Always ready", "Luôn sẵn sàng")).tag(TouchIDActivation.continuous)
+                                Text(controller.t("Shortcut only", "Chỉ dùng phím tắt")).tag(TouchIDActivation.shortcutOnly)
+                            }.labelsHidden().frame(width: 230)
+                        }
+                        HStack {
+                            Text(controller.touchIDMode == .continuous
+                                ? controller.t("Starts a Touch ID session as soon as the veil appears.", "Bắt đầu chờ Touch ID ngay khi lớp phủ hiện lên.")
+                                : controller.t("Use ⌃⌘S or Esc for the Mac-password option.", "Dùng ⌃⌘S hoặc Esc để chọn mật khẩu Mac."))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                        }.padding(.horizontal, 18).padding(.bottom, 12)
+                    }
                     Divider().opacity(0.4)
                     settingRow(controller.t("Hide from Dock", "Ẩn khỏi Dock"), icon: "dock.rectangle") {
                         Toggle("", isOn: $controller.hideDock).labelsHidden().toggleStyle(.switch)

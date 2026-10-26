@@ -11,6 +11,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     @Published var hideDock: Bool { didSet { savePreferences(); applyDockPolicy() } }
     @Published var language: AppLanguage { didSet { savePreferences(); refreshMenu() } }
     @Published var requireAuthentication: Bool { didSet { savePreferences() } }
+    @Published var touchIDMode: TouchIDActivation { didSet { savePreferences() } }
     @Published var iconStyle: IconStyle { didSet { savePreferences(); applyIcons() } }
     @Published private(set) var overlayVisible = false
     @Published private(set) var displayCount = NSScreen.screens.count
@@ -36,8 +37,12 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private var diagnosticsPending = false
     private var authenticating = false
     private var authorizedQuit = false
-    private var previousPresentation: NSApplication.PresentationOptions?
     private let authentication = AuthenticationGate()
+    private let touchID = TouchIDGate()
+    private var touchIDPanel: TouchIDPanel?
+    private var touchIDGeneration: UInt64 = 0
+    private var touchIDRetryCount = 0
+    private var touchIDState = "off"
     private var hotKeyStatus: OSStatus = -1
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
@@ -55,6 +60,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         hideDock = d.bool(forKey: "hideDock")
         language = AppLanguage(rawValue: d.string(forKey: "language") ?? "en") ?? .english
         requireAuthentication = d.bool(forKey: "requireAuthentication")
+        touchIDMode = TouchIDActivation(rawValue: d.string(forKey: "touchIDMode") ?? "")
+            ?? (d.object(forKey: "autoTouchID") != nil && !d.bool(forKey: "autoTouchID") ? .shortcutOnly : .interaction)
         iconStyle = IconStyle(rawValue: d.string(forKey: "iconStyle") ?? "portalN") ?? .portalN
         super.init()
     }
@@ -131,24 +138,22 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private func performAuthorized(force: Bool = false, action: @escaping () -> Void) {
         guard force || (overlayVisible && requireAuthentication) else { action(); return }
         guard !authenticating else { return }
+        stopTouchID()
+        if windows.isEmpty && settingsWindow == nil { showSettingsWindow() }
+        guard let presentationWindow = windows.first(where: { $0.isKeyWindow }) ?? windows.first ?? settingsWindow else { return }
         authenticating = true; errorMessage = nil; lastReason = "authentication-pending"; writeDiagnostics()
-        previousPresentation = NSApp.presentationOptions
-        NSApp.presentationOptions = NSApp.presentationOptions
-            .subtracting([.autoHideDock, .autoHideMenuBar]).union([.hideDock, .hideMenuBar])
-        // Presentation mode keeps Dock/menu bar hidden while the system prompt is above the cover.
-        windows.forEach { $0.level = .floating }
+        // Keep every cover at statusBar + 1; macOS presents authentication in the selected cover.
         NSApp.activate(ignoringOtherApps: true)
-        authentication.authenticate(reason: t("Allow access to your desktop behind NahtVeil.", "Cho phép truy cập màn hình phía sau NahtVeil."),
-            cancelTitle: t("Keep Veil", "Giữ lớp phủ")) { [weak self] success, message in
+        presentationWindow.makeKeyAndOrderFront(nil)
+        authentication.authenticate(in: presentationWindow,
+            reason: t("Allow access to your desktop behind NahtVeil.", "Cho phép truy cập màn hình phía sau NahtVeil.")) { [weak self] success, message in
                 guard let self else { return }
                 self.authenticating = false
-                self.restorePresentation()
-                self.windows.forEach { $0.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1) }
                 if success { self.lastReason = "authentication-approved"; action() }
                 else {
                     self.lastReason = "authentication-cancelled"
                     if let message { self.errorMessage = message }
-                    if self.overlayVisible { self.windows.first?.makeKey() }
+                    if self.overlayVisible { self.windows.first?.makeKey(); self.prepareTouchID() }
                 }
                 self.writeDiagnostics()
             }
@@ -163,6 +168,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             showSettingsWindow(); writeDiagnostics(); return
         }
         makeWindows()
+        prepareTouchID()
         animationTimer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in
             guard let self, self.overlayVisible else { return }
             self.sceneTime = ProcessInfo.processInfo.systemUptime - self.epoch
@@ -172,8 +178,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         refreshMenu(); writeDiagnostics()
     }
     func hideOverlay(reason: String = "escape") {
+        stopTouchID()
         authenticating = false; authentication.cancel()
-        restorePresentation()
         guard overlayVisible else { return }
         overlayVisible = false; lastDismissal = ProcessInfo.processInfo.systemUptime; lastReason = reason
         animationTimer?.invalidate(); animationTimer = nil; cachedFrame = nil; cachedFrameKey = ""
@@ -204,9 +210,59 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         for w in windows { w.orderOut(nil); w.close() }
         windows.removeAll()
     }
-    private func restorePresentation() {
-        if let previousPresentation { NSApp.presentationOptions = previousPresentation }
-        previousPresentation = nil
+    private func mountTouchIDPanel() -> TouchIDPanel? {
+        guard let cover = windows.first(where: { $0.isKeyWindow }) ?? windows.first,
+              let content = cover.contentView else { return nil }
+        let panel = TouchIDPanel(controller: self)
+        panel.frame.origin = NSPoint(x: max(12, (content.bounds.width - panel.frame.width) / 2), y: 36)
+        content.addSubview(panel); panel.layoutSubtreeIfNeeded(); touchIDPanel = panel
+        return panel
+    }
+    private func prepareTouchID() {
+        if touchIDMode.armsOnShow { startTouchID(); return }
+        stopTouchID()
+        guard overlayVisible, requireAuthentication, touchIDMode == .interaction, !authenticating,
+              let panel = mountTouchIDPanel() else { return }
+        panel.setStatus(t("Click or press a key, then touch the sensor", "Click hoặc gõ phím, rồi chạm cảm biến"))
+        touchIDState = "standby"; writeDiagnostics()
+    }
+    private func startTouchID(resetRetries: Bool = true) {
+        stopTouchID()
+        if resetRetries { touchIDRetryCount = 0 }
+        guard overlayVisible, requireAuthentication, touchIDMode != .shortcutOnly, !authenticating,
+              let panel = mountTouchIDPanel() else { return }
+        touchIDState = "waiting"
+        let request = touchIDGeneration
+        touchID.start(in: panel.host, reason: t("Unlock NahtVeil", "Mở khóa NahtVeil")) { [weak self] result in
+            guard let self, self.touchIDGeneration == request, self.overlayVisible, !self.authenticating else { return }
+            switch result {
+            case .authenticated:
+                self.hideOverlay(reason: "touch-id")
+            case .unavailable:
+                self.touchIDState = "unavailable"
+                self.touchIDPanel?.setStatus(self.t("Use ⌃⌘S or Esc to unlock", "Dùng ⌃⌘S hoặc Esc để mở khóa"))
+            case .cancelled:
+                self.touchIDState = "cancelled"
+                self.touchIDPanel?.setStatus(self.t("Use ⌃⌘S or Esc to unlock", "Dùng ⌃⌘S hoặc Esc để mở khóa"))
+            case .interrupted:
+                self.touchIDState = "interrupted"
+                self.touchIDPanel?.setStatus(self.t("Touch ID paused · use ⌃⌘S", "Touch ID tạm dừng · dùng ⌃⌘S"))
+                if self.touchIDRetryCount < 3 {
+                    self.touchIDRetryCount += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        guard let self, self.touchIDGeneration == request, self.overlayVisible,
+                              !self.authenticating, NSApp.isActive else { return }
+                        self.startTouchID(resetRetries: false)
+                    }
+                }
+            }
+            self.writeDiagnostics()
+        }
+        writeDiagnostics()
+    }
+    private func stopTouchID() {
+        touchIDGeneration &+= 1; touchID.cancel()
+        touchIDPanel?.removeFromSuperview(); touchIDPanel = nil; touchIDState = "off"
     }
     /// One shared frame per tick gives every screen exactly the same scene/time.
     func sceneFrame(worldSize: NSSize) -> CGImage? {
@@ -227,11 +283,12 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     }
     private func screensChanged() {
         displayCount = NSScreen.screens.count
+        stopTouchID()
         if authenticating {
-            authenticating = false; authentication.cancel(); restorePresentation()
+            authenticating = false; authentication.cancel()
             lastReason = "display-change-cancelled-authentication"
         }
-        if overlayVisible { destroyWindows(); makeWindows() }
+        if overlayVisible { destroyWindows(); makeWindows(); prepareTouchID() }
         writeDiagnostics()
     }
     func handleCoverKey(_ event: NSEvent) {
@@ -242,6 +299,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     }
     func recordBlockedInput() {
         blockedInputCount += 1
+        if touchIDMode.armsOnCoverInteraction && !touchID.active && !authenticating &&
+            ["standby", "cancelled", "interrupted"].contains(touchIDState) { startTouchID() }
         guard !diagnosticsPending else { return }
         diagnosticsPending = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
@@ -271,6 +330,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         preferences.set(idleMinutes, forKey: "idleMinutes"); preferences.set(hideDock, forKey: "hideDock")
         preferences.set(language.rawValue, forKey: "language"); writeDiagnostics()
         preferences.set(requireAuthentication, forKey: "requireAuthentication")
+        preferences.set(touchIDMode.rawValue, forKey: "touchIDMode")
         preferences.set(iconStyle.rawValue, forKey: "iconStyle")
     }
     private func applyDockPolicy() {
@@ -369,6 +429,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             "blockedInputCount": blockedInputCount, "hotKeyStatus": hotKeyStatus,
             "idleMinutes": idleMinutes, "language": language.rawValue, "hideDock": hideDock,
             "requireAuthentication": requireAuthentication, "authenticating": authenticating,
+            "touchIDMode": touchIDMode.rawValue, "touchIDState": touchIDState, "touchIDActive": touchID.active,
             "observedIdleSeconds": lastObservedIdleSeconds,
             "lastReason": lastReason, "updatedAt": ISO8601DateFormatter().string(from: Date())]
         do {
@@ -377,9 +438,9 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         } catch { /* Diagnostics must never interrupt the overlay. */ }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        stopTouchID()
         authenticating = false; authentication.cancel()
         idleTimer?.invalidate(); animationTimer?.invalidate(); destroyWindows(); awake.release(); overlayVisible = false; writeDiagnostics()
-        restorePresentation()
         if let hotKey { UnregisterEventHotKey(hotKey) }; if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)

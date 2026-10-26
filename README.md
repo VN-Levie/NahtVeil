@@ -20,9 +20,17 @@ While the veil is visible, it holds public macOS IOKit assertions against idle d
 
 ## Input and authentication
 
-Cover windows absorb clicks, scrolling and typing directed at the veil. Escape and Control + Command + S request dismissal. An optional **Authenticate to dismiss** setting uses macOS LocalAuthentication (`deviceOwnerAuthentication`) for Touch ID or the Mac account password. NahtVeil does not receive or store the password. App-level Quit, Settings and public URL dismissal routes use the same gate. Cancelling authentication retains the veil. OS lock/sleep/logout teardown is not blocked.
+Cover windows absorb clicks, scrolling and typing directed at the veil. Escape and Control + Command + S request dismissal. An optional **Authenticate to dismiss** setting uses macOS LocalAuthentication's default owner-authentication requirement for Touch ID or the Mac account password. The system authorization UI is anchored to the selected cover window through `LARight.authorize(localizedReason:in:completion:)`. NahtVeil does not receive or store the password. App-level Quit, Settings and public URL dismissal routes use the same gate. Cancelling authentication retains the veil. OS lock/sleep/logout teardown is not blocked.
 
 **This is not a macOS security lock.** It is an application-level cover and accidental-input guard. A process with the ability to force-quit apps, an administrator, OS-level switching, or trusted automation can bypass an ordinary app. Use macOS Lock Screen for a real security boundary. Compatibility with Codex Computer Use is scoped to the tested native macOS per-app control route; it is not a promise for arbitrary global pointer-injection tools.
+
+When authentication is enabled, **Touch ID activation** offers three modes:
+
+- **Click / any key first:** showing the veil does not start an authentication session. Interacting with its cover starts an embedded system Touch ID view. Control + Command + S or Escape still opens the Touch ID/Mac-password sheet.
+- **Always ready:** the embedded biometric session starts with the veil, allowing a sensor touch without a keyboard shortcut when macOS accepts it. Activation/focus can affect whether a first click is needed. This mode has not had the same final automation smoke test as interaction mode.
+- **Shortcut only:** authentication starts only through the existing dismissal commands.
+
+The app uses `LAAuthenticationView` for embedded biometrics and `LARight` with the selected cover as its presentation context for the password-capable fallback. It never reads the fingerprint sensor directly. Biometric lockout/unavailability retains the cover and directs the user to the password-capable path.
 
 ## Build
 

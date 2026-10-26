@@ -1,10 +1,10 @@
 # Validation — 26 October 2026
 
-Test host: Apple Silicon, macOS 27.0.1, three displays arranged as two upper displays and one lower-right display. The app bundle is locally signed. Version 1.0.1 (2) passed the native cover/authentication checks below. Version 1.0.2 (4) contains the subsequent authentication-presentation refinement; its final native visual check is pending.
+Test host: Apple Silicon, macOS 27.0.1, three displays arranged as two upper displays and one lower-right display. The app bundle is locally signed. Version 1.0.1 (2) passed the native cover/authentication checks below. Version 1.0.3 (6) uses window-context authorization and adds configurable embedded Touch ID activation; its final human sensor/presentation checks are pending.
 
 ## Automated checks
 
-`swift test` passes 11 tests:
+`swift test` passes 13 tests:
 
 - Idle-delay boundaries, disabled mode, post-dismissal cooldown, invalid values, and already-visible/OS-locked states.
 - Shared geometry across horizontal and vertical seams in the three-display arrangement; invalid/removed display frames.
@@ -12,6 +12,7 @@ Test host: Apple Silicon, macOS 27.0.1, three displays arranged as two upper dis
 - Shutdown, restart, logout and quit-all event reasons bypassing the application dismissal gate.
 - Real IOKit display/system assertion acquisition and idempotent release.
 - Repeated cover drawing across all five scenes and all three display regions while preserving the caller's graphics context.
+- Distinct activation triggers for interaction, continuous and shortcut-only Touch ID modes; interaction mode does not arm authentication merely by showing the veil.
 
 Release build, bundle plist validation and strict code-signature verification pass.
 
@@ -45,4 +46,14 @@ Independent fresh 1280×720 renders at 0, 30 and 90 seconds were compared on a 2
 
 The user confirmed that macOS Touch ID/Mac-password authentication successfully dismissed the protected veil in 1.0.1. They then reported that Dock and menu bar became visible while the authentication prompt was presented.
 
-The initial 1.0.2 trial hid Dock/menu bar with AppKit presentation options for the entire cover session, but a Calculator-control attempt timed out. The final 1.0.2 (4) implementation scopes presentation options to the authentication challenge only, restoring them on completion, cancellation, OS lock/sleep, display changes and termination. Ordinary cover operation retains the previously tested window behavior. A user-visible prompt check remains pending; no credential is collected by the agent or app.
+The initial 1.0.2 trial hid Dock/menu bar with AppKit presentation options for the entire cover session, but a Calculator-control attempt timed out. The user subsequently reported that Dock was still visible during authentication. This approach is not considered a verified fix.
+
+Version 1.0.3 removes both window lowering and presentation-option changes. Its password-capable fallback uses public `LARight.authorize(localizedReason:in:completion:)` with the key cover window. The user-visible Dock/password-sheet result remains pending.
+
+The continuous embedded Touch ID trial reached `touchIDActive = true`, `touchIDState = waiting`, with three cover windows and two power assertions. Calculator access timed out during that trial, but later also timed out with the veil hidden, after the biometric session ended, after a fresh CUA kernel, and with NahtVeil completely terminated. These observations do not establish that Touch ID caused the timeout. A separate scratch native counter app accepted CUA clicks while NahtVeil was stopped.
+
+The user reported that Touch ID worked after one click when opened through the agent, and without that click on their direct keyboard-triggered path. They selected **Click / any key first** as the default.
+
+The final build was then tested in interaction mode with authentication enabled. Before the cover, the scratch native counter app reached Count 1. With all three cover windows visible, CUA clicked its Increment button and sent Space, reaching Count 3. NahtVeil stayed visible with two power assertions, `touchIDState = standby`, `touchIDActive = false`, and no cover-input events triggered by those actions against the other app. The scratch probe was then quit; the user's apps were not closed for cleanup.
+
+Sensor recognition and full Dock concealment in the password-capable, window-context fallback have not both been independently observed on the final build because the user left before this final check. The private release is marked prerelease and retains that limitation. No password or biometric data is collected by the app or agent.
