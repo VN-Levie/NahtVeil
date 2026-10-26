@@ -57,3 +57,18 @@ The user reported that Touch ID worked after one click when opened through the a
 The final build was then tested in interaction mode with authentication enabled. Before the cover, the scratch native counter app reached Count 1. With all three cover windows visible, CUA clicked its Increment button and sent Space, reaching Count 3. NahtVeil stayed visible with two power assertions, `touchIDState = standby`, `touchIDActive = false`, and no cover-input events triggered by those actions against the other app. The scratch probe was then quit; the user's apps were not closed for cleanup.
 
 Sensor recognition and full Dock concealment in the password-capable, window-context fallback have not both been independently observed on the final build because the user left before this final check. The private release is marked prerelease and retains that limitation. No password or biometric data is collected by the app or agent.
+
+
+## Version 1.0.4 (10): Pixel Gate and configurable shortcut
+
+- The user selected **Pixel Gate** from three rendered alternatives. The final 248×280 vertical card uses a pixel N above a stepped frame and a custom NSButton bezel. A static SF Symbols fingerprint appears in standby; the real native control replaces it only when an authentication session starts.
+- Side dots animate on the existing overlay clock while Touch ID waits. Reduce Motion stops their motion. They do not indicate finger-contact progress.
+- Measured public `LAAuthenticationView.fittingSize`: regular = 64×64, large = 128×128. The prior large view was forced into 80×64. The regular view is now centered at natural size in an 80×80 host.
+- English and Vietnamese render checks covered standby, waiting and paused states. A regression test checks that every direct child stays inside the card and that the real native control's fitting size fits its host, without evaluating an authentication policy.
+- Settings records a custom shortcut, supports Escape to cancel and Reset to restore Control + Command + S, and refreshes labels after input-source changes. Only a successfully registered replacement is persisted. Recording cannot alter authentication or run while the cover/authentication is active.
+- All 17 automated tests passed, including real Carbon F19/F20 registration conflicts: an unavailable replacement preserves the previous lease; successful replacement releases it. These temporary test shortcuts were unregistered afterward.
+- Native UI checks recorded Control + Command + C, rejected an unmodified letter, cancelled capture with Escape, and confirmed the saved shortcut after quitting/reopening the app. The user directly confirmed that Control + Command + C activates the veil on their physical keyboard.
+- A successful global registration cannot detect every shortcut implemented locally inside another app. The Settings UI states this limitation.
+- The final installed build was captured with real embedded Touch ID active inside Pixel Gate. The complete native fingerprint, pixel N, frame and fallback button were visible. Diagnostics showed three cover windows, two power assertions, and the configured shortcut registered successfully.
+- The release build and strict local code-signature verification passed. No notarization was performed.
+- The older Dock/password-sheet limitation remains open; this visual update does not establish that those OS-owned surfaces always remain concealed.

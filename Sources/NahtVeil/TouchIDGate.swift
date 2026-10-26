@@ -44,10 +44,19 @@ final class TouchIDGate {
         self.context = context
         self.host = host
 
-        let view = LAAuthenticationView(context: context, controlSize: .large)
-        view.frame = host.bounds
+        // .large needs 128×128 and was clipped by the old 80×64 host.
+        // Center the regular system control at its natural size without stretching.
+        let view = LAAuthenticationView(context: context, controlSize: .regular)
+        let size = view.fittingSize
+        view.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(view)
-        view.autoresizingMask = [.width, .height]
+        NSLayoutConstraint.activate([
+            view.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            view.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+            view.widthAnchor.constraint(equalToConstant: size.width > 0 ? size.width : 64),
+            view.heightAnchor.constraint(equalToConstant: size.height > 0 ? size.height : 64)
+        ])
+        host.layoutSubtreeIfNeeded()
         authenticationView = view
 
         // Let the embedded view mount before beginning authentication.

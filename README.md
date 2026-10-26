@@ -4,7 +4,7 @@ A native macOS pixel-art veil for quiet screens while local desktop automation c
 
 ## Use
 
-Open **NahtVeil**, choose a scene, and press **Control + Command + S** to show or hide the veil. The shortcut is registered by the app itself; NahtVeil must be running. **Launch at login** keeps it available after signing in. **Hide from Dock** leaves only the menu-bar icon.
+Open **NahtVeil**, choose a scene, and press **Control + Command + S** to show or hide the veil. Change it in **Settings → Keyboard shortcut**: click the shortcut, press a new combination, or press Esc to cancel. **Reset** restores Control + Command + S. A conflicting global registration keeps the previous working shortcut; shortcuts local to another app cannot all be detected. The shortcut is registered by the app itself; NahtVeil must be running. **Launch at login** keeps it available after signing in. **Hide from Dock** leaves only the menu-bar icon.
 
 The **Preview** tab plays the scene inside the app without blocking desktop interaction. Enable **Display layout** to see the scene clipped to the arrangement of connected displays. All actual cover windows share one scene, time and cached frame, allowing fish and meteors to cross display boundaries.
 
@@ -20,15 +20,17 @@ While the veil is visible, it holds public macOS IOKit assertions against idle d
 
 ## Input and authentication
 
-Cover windows absorb clicks, scrolling and typing directed at the veil. Escape and Control + Command + S request dismissal. An optional **Authenticate to dismiss** setting uses macOS LocalAuthentication's default owner-authentication requirement for Touch ID or the Mac account password. The system authorization UI is anchored to the selected cover window through `LARight.authorize(localizedReason:in:completion:)`. NahtVeil does not receive or store the password. App-level Quit, Settings and public URL dismissal routes use the same gate. Cancelling authentication retains the veil. OS lock/sleep/logout teardown is not blocked.
+Cover windows absorb clicks, scrolling and typing directed at the veil. Escape and the configured shortcut request dismissal. An optional **Authenticate to dismiss** setting uses macOS LocalAuthentication's default owner-authentication requirement for Touch ID or the Mac account password. The system authorization UI is anchored to the selected cover window through `LARight.authorize(localizedReason:in:completion:)`. NahtVeil does not receive or store the password. App-level Quit, Settings and public URL dismissal routes use the same gate. Cancelling authentication retains the veil. OS lock/sleep/logout teardown is not blocked.
 
 **This is not a macOS security lock.** It is an application-level cover and accidental-input guard. A process with the ability to force-quit apps, an administrator, OS-level switching, or trusted automation can bypass an ordinary app. Use macOS Lock Screen for a real security boundary. Compatibility with Codex Computer Use is scoped to the tested native macOS per-app control route; it is not a promise for arbitrary global pointer-injection tools.
 
 When authentication is enabled, **Touch ID activation** offers three modes:
 
-- **Click / any key first:** showing the veil does not start an authentication session. Interacting with its cover starts an embedded system Touch ID view. Control + Command + S or Escape still opens the Touch ID/Mac-password sheet.
+- **Click / any key first:** showing the veil does not start an authentication session. Interacting with its cover starts an embedded system Touch ID view. The configured shortcut or Escape still opens the Touch ID/Mac-password sheet.
 - **Always ready:** the embedded biometric session starts with the veil, allowing a sensor touch without a keyboard shortcut when macOS accepts it. Activation/focus can affect whether a first click is needed. This mode has not had the same final automation smoke test as interaction mode.
 - **Shortcut only:** authentication starts only through the existing dismissal commands.
+
+The unlock card uses the **Pixel Gate** design: a pixel N above a stepped frame, with the native macOS fingerprint centered inside. Dots beside the frame animate while Touch ID waits. This indicates a waiting session, not sensor progress. Reduce Motion stops the decorative motion. In standby, a static fingerprint symbol is only a hint; showing it does not start authentication.
 
 The app uses `LAAuthenticationView` for embedded biometrics and `LARight` with the selected cover as its presentation context for the password-capable fallback. It never reads the fingerprint sensor directly. Biometric lockout/unavailability retains the cover and directs the user to the password-capable path.
 

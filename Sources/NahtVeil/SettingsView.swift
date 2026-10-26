@@ -41,7 +41,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("⌃⌘S").font(.system(size: 18, weight: .medium, design: .monospaced))
+                    Text(controller.shortcut.displayString).font(.system(size: 18, weight: .medium, design: .monospaced))
                         .padding(.horizontal, 15).padding(.vertical, 10)
                         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
                     Button(controller.t("Show Veil", "Bật lớp phủ")) { controller.showOverlay() }
@@ -103,6 +103,22 @@ struct SettingsView: View {
                     }
                 }
                 VStack(spacing: 0) {
+                    settingRow(controller.t("Keyboard shortcut", "Phím tắt"), icon: "keyboard") {
+                        ShortcutRecorder(controller: controller).frame(width: 170, height: 28)
+                        Button(controller.t("Reset", "Đặt lại")) { controller.changeShortcut(to: .legacyDefault) }
+                    }
+                    HStack {
+                        Text(controller.recordingShortcut
+                            ? controller.t("Press your new shortcut. Esc cancels.", "Nhấn tổ hợp mới. Esc để hủy.")
+                            : controller.t("Click to record. Shortcuts inside other apps may overlap.", "Click để ghi phím. Có thể trùng phím tắt riêng của ứng dụng khác."))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                    }.padding(.horizontal, 18).padding(.bottom, 12)
+                    if let error = controller.shortcutError {
+                        HStack { Text(error).font(.caption).foregroundStyle(.orange); Spacer() }
+                            .padding(.horizontal, 18).padding(.bottom, 12)
+                    }
+                    Divider().opacity(0.4)
                     settingRow(controller.t("Auto-start after inactivity", "Tự bật khi không thao tác"), icon: "timer") {
                         Picker("", selection: $controller.idleMinutes) {
                             Text(controller.t("Never", "Không tự bật")).tag(0)
@@ -138,7 +154,7 @@ struct SettingsView: View {
                         HStack {
                             Text(controller.touchIDMode == .continuous
                                 ? controller.t("Starts a Touch ID session as soon as the veil appears.", "Bắt đầu chờ Touch ID ngay khi lớp phủ hiện lên.")
-                                : controller.t("Use ⌃⌘S or Esc for the Mac-password option.", "Dùng ⌃⌘S hoặc Esc để chọn mật khẩu Mac."))
+                                : controller.t("Use \(controller.shortcut.displayString) or Esc for the Mac-password option.", "Dùng \(controller.shortcut.displayString) hoặc Esc để chọn mật khẩu Mac."))
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer()
                         }.padding(.horizontal, 18).padding(.bottom, 12)
@@ -170,7 +186,7 @@ struct SettingsView: View {
                 }
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "cursorarrow.click.2").foregroundStyle(accent)
-                    Text(controller.t("Clicks and typing are held by the veil. Press ⌃⌘S or Esc to leave. This is not a security lock.", "Lớp phủ giữ click và phím gõ. Nhấn ⌃⌘S hoặc Esc để thoát. Đây không phải khóa bảo mật."))
+                    Text(controller.t("Clicks and typing are held by the veil. Press \(controller.shortcut.displayString) or Esc to leave. This is not a security lock.", "Lớp phủ giữ click và phím gõ. Nhấn \(controller.shortcut.displayString) hoặc Esc để thoát. Đây không phải khóa bảo mật."))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")

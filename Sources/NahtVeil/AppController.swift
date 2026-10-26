@@ -13,6 +13,9 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     @Published var requireAuthentication: Bool { didSet { savePreferences() } }
     @Published var touchIDMode: TouchIDActivation { didSet { savePreferences() } }
     @Published var iconStyle: IconStyle { didSet { savePreferences(); applyIcons() } }
+    @Published private(set) var shortcut: VeilShortcut
+    @Published private(set) var recordingShortcut = false
+    @Published private(set) var shortcutError: String?
     @Published private(set) var overlayVisible = false
     @Published private(set) var displayCount = NSScreen.screens.count
     @Published private(set) var errorMessage: String?
@@ -44,7 +47,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private var touchIDRetryCount = 0
     private var touchIDState = "off"
     private var hotKeyStatus: OSStatus = -1
-    private var hotKey: EventHotKeyRef?
+    private let hotKeyRegistration = HotKeyRegistration()
     private var hotKeyHandler: EventHandlerRef?
     private var observers: [NSObjectProtocol] = []
     private let awake = AwakeLease()
@@ -63,6 +66,10 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         touchIDMode = TouchIDActivation(rawValue: d.string(forKey: "touchIDMode") ?? "")
             ?? (d.object(forKey: "autoTouchID") != nil && !d.bool(forKey: "autoTouchID") ? .shortcutOnly : .interaction)
         iconStyle = IconStyle(rawValue: d.string(forKey: "iconStyle") ?? "portalN") ?? .portalN
+        if let data = d.data(forKey: "keyboardShortcut"),
+           let saved = try? JSONDecoder().decode(VeilShortcut.self, from: data), saved.isValid {
+            shortcut = saved
+        } else { shortcut = .legacyDefault }
         super.init()
     }
     func t(_ en: String, _ vi: String) -> String { language.text(en, vi) }
@@ -77,7 +84,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         if let image = Bundle.main.image(forResource: "MenuIcon") {
             image.isTemplate = true; image.size = NSSize(width: 18, height: 18); statusItem?.button?.image = image
         } else { statusItem?.button?.image = NSImage(systemSymbolName: "moon.stars", accessibilityDescription: "NahtVeil") }
-        statusItem?.button?.toolTip = "NahtVeil · ⌃⌘S"
+        statusItem?.button?.toolTip = "NahtVeil · \(shortcut.displayString)"
         applyIcons()
         installHotKey(); refreshMenu(); refreshLogin()
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
@@ -88,6 +95,10 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "system-sleep") })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"),
             object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "manual-lock") })
+        observers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in
+                self?.objectWillChange.send(); self?.refreshMenu(); self?.writeDiagnostics()
+            })
         idleTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkIdle() }
         RunLoop.main.add(idleTimer!, forMode: .common)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -120,14 +131,48 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
 
     private func installHotKey() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
-            Unmanaged<AppController>.fromOpaque(context).takeUnretainedValue().toggleOverlay()
+        let result = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            let controller = Unmanaged<AppController>.fromOpaque(context).takeUnretainedValue()
+            var id = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
+                id.signature == HotKeyRegistration.signature, id.id == controller.hotKeyRegistration.eventID else {
+                return OSStatus(eventNotHandledErr)
+            }
+            if controller.recordingShortcut { controller.endShortcutRecording() }
+            else { controller.toggleOverlay() }
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
-        hotKeyStatus = RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | cmdKey),
-            EventHotKeyID(signature: 0x4E564C31, id: 1), GetApplicationEventTarget(), 0, &hotKey)
-        if hotKeyStatus != noErr { errorMessage = t("Control + Command + S is already in use. Quit the other app, then reopen NahtVeil.", "Control + Command + S đang được app khác dùng. Thoát app đó rồi mở lại NahtVeil.") }
+        hotKeyStatus = result == noErr ? hotKeyRegistration.replace(with: shortcut) : result
+        if hotKeyStatus != noErr {
+            shortcutError = t("\(shortcut.displayString) is unavailable. Choose another shortcut in Settings.", "\(shortcut.displayString) không khả dụng. Chọn phím khác trong Cài đặt.")
+        }
+    }
+    func beginShortcutRecording() -> Bool {
+        guard !overlayVisible, !authenticating else { return false }
+        shortcutError = nil; recordingShortcut = true; return true
+    }
+    func endShortcutRecording() { recordingShortcut = false; shortcutError = nil }
+    @discardableResult func changeShortcut(to candidate: VeilShortcut) -> Bool {
+        guard !overlayVisible, !authenticating else { return false }
+        guard hotKeyHandler != nil else {
+            shortcutError = t("Shortcut handling is unavailable. Restart NahtVeil and try again.", "Chưa thể xử lý phím tắt. Mở lại NahtVeil rồi thử lại.")
+            return false
+        }
+        guard candidate.isValid else {
+            shortcutError = t("Include Command, Control or Option with a letter, number or function key.", "Dùng Command, Control hoặc Option cùng phím chữ, số hay phím chức năng.")
+            return false
+        }
+        let result = hotKeyRegistration.replace(with: candidate)
+        guard result == noErr else {
+            shortcutError = hotKeyRegistration.shortcut == nil
+                ? t("\(candidate.displayString) is unavailable. Try another shortcut.", "\(candidate.displayString) không khả dụng. Thử tổ hợp khác.")
+                : t("\(candidate.displayString) is unavailable. \(shortcut.displayString) remains active.", "\(candidate.displayString) không khả dụng. \(shortcut.displayString) vẫn hoạt động.")
+            return false
+        }
+        shortcut = candidate; hotKeyStatus = noErr; shortcutError = nil; recordingShortcut = false
+        savePreferences(); refreshMenu(); return true
     }
     @objc func toggleOverlay() {
         overlayVisible ? requestDismiss(reason: "hotkey-or-menu") : showOverlay(reason: "hotkey-or-menu")
@@ -160,6 +205,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     }
     func showOverlay(reason: String = "preview") {
         guard !overlayVisible, !sessionIsLocked() else { return }
+        endShortcutRecording()
         overlayVisible = true; lastReason = reason; epoch = ProcessInfo.processInfo.systemUptime; sceneTime = 0
         settingsWindow?.orderOut(nil)
         if !awake.acquire() {
@@ -172,6 +218,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         animationTimer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in
             guard let self, self.overlayVisible else { return }
             self.sceneTime = ProcessInfo.processInfo.systemUptime - self.epoch
+            self.touchIDPanel?.updateAnimation(time: self.sceneTime)
             self.windows.forEach { $0.contentView?.needsDisplay = true }
         }
         RunLoop.main.add(animationTimer!, forMode: .common)
@@ -223,7 +270,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         stopTouchID()
         guard overlayVisible, requireAuthentication, touchIDMode == .interaction, !authenticating,
               let panel = mountTouchIDPanel() else { return }
-        panel.setStatus(t("Click or press a key, then touch the sensor", "Click hoặc gõ phím, rồi chạm cảm biến"))
+        panel.setPresentation(.standby, text: t("Click or press a key, then touch the sensor", "Click hoặc gõ phím, rồi chạm cảm biến"))
         touchIDState = "standby"; writeDiagnostics()
     }
     private func startTouchID(resetRetries: Bool = true) {
@@ -232,6 +279,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         guard overlayVisible, requireAuthentication, touchIDMode != .shortcutOnly, !authenticating,
               let panel = mountTouchIDPanel() else { return }
         touchIDState = "waiting"
+        panel.setPresentation(.waiting, text: t("Touch the Touch ID sensor", "Chạm cảm biến Touch ID"))
         let request = touchIDGeneration
         touchID.start(in: panel.host, reason: t("Unlock NahtVeil", "Mở khóa NahtVeil")) { [weak self] result in
             guard let self, self.touchIDGeneration == request, self.overlayVisible, !self.authenticating else { return }
@@ -240,13 +288,13 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
                 self.hideOverlay(reason: "touch-id")
             case .unavailable:
                 self.touchIDState = "unavailable"
-                self.touchIDPanel?.setStatus(self.t("Use ⌃⌘S or Esc to unlock", "Dùng ⌃⌘S hoặc Esc để mở khóa"))
+                self.touchIDPanel?.setPresentation(.paused, text: self.t("Use \(self.shortcut.displayString) or Esc to unlock", "Dùng \(self.shortcut.displayString) hoặc Esc để mở khóa"))
             case .cancelled:
                 self.touchIDState = "cancelled"
-                self.touchIDPanel?.setStatus(self.t("Use ⌃⌘S or Esc to unlock", "Dùng ⌃⌘S hoặc Esc để mở khóa"))
+                self.touchIDPanel?.setPresentation(.paused, text: self.t("Use \(self.shortcut.displayString) or Esc to unlock", "Dùng \(self.shortcut.displayString) hoặc Esc để mở khóa"))
             case .interrupted:
                 self.touchIDState = "interrupted"
-                self.touchIDPanel?.setStatus(self.t("Touch ID paused · use ⌃⌘S", "Touch ID tạm dừng · dùng ⌃⌘S"))
+                self.touchIDPanel?.setPresentation(.paused, text: self.t("Touch ID paused · use \(self.shortcut.displayString)", "Touch ID tạm dừng · dùng \(self.shortcut.displayString)"))
                 if self.touchIDRetryCount < 3 {
                     self.touchIDRetryCount += 1
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -292,8 +340,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         writeDiagnostics()
     }
     func handleCoverKey(_ event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.keyCode == 53 || (event.keyCode == kVK_ANSI_S && flags.contains([.control, .command])) {
+        if event.keyCode == 53 || shortcut.matches(event) {
             requestDismiss(reason: "escape-or-shortcut")
         } else { recordBlockedInput() }
     }
@@ -319,7 +366,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         lastObservedIdleSeconds = idle.isFinite ? max(0, min(86400, idle)) : 0
         idleObservationTick += 1
         if idleObservationTick % 5 == 0 { writeDiagnostics() }
-        if IdlePolicy.shouldActivate(idleSeconds: idle, now: now, delayMinutes: idleMinutes,
+        if !recordingShortcut && IdlePolicy.shouldActivate(idleSeconds: idle, now: now, delayMinutes: idleMinutes,
             visible: overlayVisible, sessionLocked: locked, lastDismissal: lastDismissal) {
             showOverlay(reason: "idle")
         }
@@ -332,6 +379,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         preferences.set(requireAuthentication, forKey: "requireAuthentication")
         preferences.set(touchIDMode.rawValue, forKey: "touchIDMode")
         preferences.set(iconStyle.rawValue, forKey: "iconStyle")
+        if let data = try? JSONEncoder().encode(shortcut) { preferences.set(data, forKey: "keyboardShortcut") }
     }
     private func applyDockPolicy() {
         guard ready else { return }
@@ -381,10 +429,11 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
     private func refreshMenu() {
         guard ready else { return }
+        statusItem?.button?.toolTip = "NahtVeil · \(shortcut.displayString)"
         let menu = NSMenu()
         let toggle = NSMenuItem(title: overlayVisible ? t("Hide Veil", "Tắt lớp phủ") : t("Show Veil", "Bật lớp phủ"),
-            action: #selector(toggleOverlay), keyEquivalent: "s")
-        toggle.target = self; toggle.keyEquivalentModifierMask = [.control, .command]; menu.addItem(toggle)
+            action: #selector(toggleOverlay), keyEquivalent: shortcut.menuKeyEquivalent)
+        toggle.target = self; toggle.keyEquivalentModifierMask = shortcut.modifierFlags; menu.addItem(toggle)
         let themes = NSMenuItem(title: t("Scene", "Kiểu hiển thị"), action: nil, keyEquivalent: "")
         let sub = NSMenu()
         for item in VeilTheme.allCases {
@@ -427,6 +476,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         let state: [String: Any] = ["overlayVisible": overlayVisible, "theme": theme.rawValue,
             "windowCount": windows.count, "displayFrames": frames, "powerAssertions": awake.ids.count,
             "blockedInputCount": blockedInputCount, "hotKeyStatus": hotKeyStatus,
+            "keyboardShortcut": shortcut.displayString, "recordingShortcut": recordingShortcut,
             "idleMinutes": idleMinutes, "language": language.rawValue, "hideDock": hideDock,
             "requireAuthentication": requireAuthentication, "authenticating": authenticating,
             "touchIDMode": touchIDMode.rawValue, "touchIDState": touchIDState, "touchIDActive": touchID.active,
@@ -441,7 +491,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         stopTouchID()
         authenticating = false; authentication.cancel()
         idleTimer?.invalidate(); animationTimer?.invalidate(); destroyWindows(); awake.release(); overlayVisible = false; writeDiagnostics()
-        if let hotKey { UnregisterEventHotKey(hotKey) }; if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
+        hotKeyRegistration.unregister(); if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
