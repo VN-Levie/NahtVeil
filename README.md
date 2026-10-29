@@ -16,6 +16,8 @@ Four N icon variants can be selected in Settings: Moon N, Portal N, Comet N and 
 
 Auto-start supports Never, 1, 3, 5, 10, 15, 30 or 60 minutes of inactivity. Manually dismissing the veil starts a fresh cooldown. A locked or inactive session is never automatically unlocked by this app.
 
+Auto-start also pauses while macOS reports an active request to keep the display awake, as used by video players, browser video playback, presentations and display-awake utilities. When that request ends, the full selected idle delay starts again. Background work or audio that only prevents system sleep does not pause auto-start. Manual activation still works. Players that do not request display wakefulness cannot be detected by this mechanism.
+
 While the veil is visible, it holds public macOS IOKit assertions against idle display sleep and idle system sleep, using the same power-management pattern as video playback. Both are released on dismissal, quit, manual OS lock, session deactivation or sleep. The app does not change the system's password policy, screen-saver preferences or login authorization rules. Manual Lock Screen, forced sleep, lid close and system power policy remain authoritative.
 
 ## Input and authentication

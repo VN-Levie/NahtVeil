@@ -72,3 +72,13 @@ Sensor recognition and full Dock concealment in the password-capable, window-con
 - The final installed build was captured with real embedded Touch ID active inside Pixel Gate. The complete native fingerprint, pixel N, frame and fallback button were visible. Diagnostics showed three cover windows, two power assertions, and the configured shortcut registered successfully.
 - The release build and strict local code-signature verification passed. No notarization was performed.
 - The older Dock/password-sheet limitation remains open; this visual update does not establish that those OS-owned surfaces always remain concealed.
+
+## Version 1.0.5 (11): defer idle cover during video playback
+
+- Auto-start polls the public `IOPMCopyAssertionsStatus` aggregate while the veil is hidden. An active `PreventUserIdleDisplaySleep` request postpones auto-start. System-sleep-only requests do not.
+- The complete configured delay starts again when the display-awake request clears. Unknown/query-failure states also postpone auto-start and restart the delay on recovery. Manual show and dismissal still use the existing paths.
+- Polling is skipped while the veil is visible, so its own `AwakeLease` cannot prolong the idle cooldown.
+- All 23 automated tests pass, including a simulated 15-minute idle interval during playback, full cooldown after playback ends or resumes, query failure/recovery, display versus system-only assertions, and a real native IOKit display assertion detected on this Mac.
+- The release app builds successfully; bundle plist and strict local code-signature validation pass. Version 1.0.5 was installed and reopened on 30 October 2026. The complete saved preferences were identical before and after installation, including the 15-minute delay, Control + Command + C shortcut, theme, brightness and authentication settings.
+- The installed app detected a bounded native `caffeinate -d` request as active and returned to inactive after it expired. The veil stayed hidden, and the configured global shortcut registered successfully. This validates live assertion detection; the 15-minute cooldown boundaries are covered by automated tests.
+- A full 15-minute playback session in the user's video player has not been observed. Apps that do not publish a display-awake request are outside this detection mechanism.

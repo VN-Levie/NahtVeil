@@ -30,6 +30,12 @@ final class IdlePolicyTests: XCTestCase {
         XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, sessionLocked: true))
     }
 
+    func testDisplayActivityBlocksEvenAfterInputIdleThreshold() {
+        XCTAssertFalse(makePolicy(idleSeconds: 3_600, now: 3_600, displayInUse: true))
+        XCTAssertFalse(makePolicy(idleSeconds: 3_600, now: 3_600, lastDisplayActivity: 3_001))
+        XCTAssertTrue(makePolicy(idleSeconds: 3_600, now: 3_600, lastDisplayActivity: 3_000))
+    }
+
     func testInvalidIntervalsRefuseActivation() {
         XCTAssertFalse(makePolicy(idleSeconds: -1, now: 1_000))
         XCTAssertFalse(makePolicy(idleSeconds: .nan, now: 1_000))
@@ -41,6 +47,10 @@ final class IdlePolicyTests: XCTestCase {
         XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, lastDismissal: .nan))
         XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, lastDismissal: .infinity))
         XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, delayMinutes: -1))
+        XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, lastDisplayActivity: -1))
+        XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, lastDisplayActivity: .nan))
+        XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, lastDisplayActivity: .infinity))
+        XCTAssertFalse(makePolicy(idleSeconds: 600, now: 1_000, lastDisplayActivity: 1_001))
     }
 
     private func makePolicy(
@@ -49,7 +59,9 @@ final class IdlePolicyTests: XCTestCase {
         delayMinutes: Int = 10,
         visible: Bool = false,
         sessionLocked: Bool = false,
-        lastDismissal: TimeInterval = 0
+        lastDismissal: TimeInterval = 0,
+        displayInUse: Bool = false,
+        lastDisplayActivity: TimeInterval = 0
     ) -> Bool {
         IdlePolicy.shouldActivate(
             idleSeconds: idleSeconds,
@@ -57,7 +69,9 @@ final class IdlePolicyTests: XCTestCase {
             delayMinutes: delayMinutes,
             visible: visible,
             sessionLocked: sessionLocked,
-            lastDismissal: lastDismissal
+            lastDismissal: lastDismissal,
+            displayInUse: displayInUse,
+            lastDisplayActivity: lastDisplayActivity
         )
     }
 }

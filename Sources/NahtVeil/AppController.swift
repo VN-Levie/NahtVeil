@@ -51,6 +51,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private var hotKeyHandler: EventHandlerRef?
     private var observers: [NSObjectProtocol] = []
     private let awake = AwakeLease()
+    private let displayActivity = DisplayActivityMonitor()
     private let preferences = UserDefaults.standard
     private let diagnosticURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("NahtVeil/state.json")
@@ -364,10 +365,14 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         if overlayVisible && locked { hideOverlay(reason: "system-lock"); return }
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
         lastObservedIdleSeconds = idle.isFinite ? max(0, min(86400, idle)) : 0
+        // AwakeLease belongs to the visible veil; do not mistake it for video playback.
+        if !overlayVisible && !locked && idleMinutes > 0 { displayActivity.poll(now: now) }
         idleObservationTick += 1
         if idleObservationTick % 5 == 0 { writeDiagnostics() }
         if !recordingShortcut && IdlePolicy.shouldActivate(idleSeconds: idle, now: now, delayMinutes: idleMinutes,
-            visible: overlayVisible, sessionLocked: locked, lastDismissal: lastDismissal) {
+            visible: overlayVisible, sessionLocked: locked, lastDismissal: lastDismissal,
+            displayInUse: displayActivity.displayInUse != false,
+            lastDisplayActivity: displayActivity.lastActivity) {
             showOverlay(reason: "idle")
         }
     }
@@ -481,6 +486,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             "requireAuthentication": requireAuthentication, "authenticating": authenticating,
             "touchIDMode": touchIDMode.rawValue, "touchIDState": touchIDState, "touchIDActive": touchID.active,
             "observedIdleSeconds": lastObservedIdleSeconds,
+            "displaySleepPrevention": displayActivity.displayInUse.map { $0 ? "active" : "inactive" } ?? "unknown",
             "lastReason": lastReason, "updatedAt": ISO8601DateFormatter().string(from: Date())]
         do {
             try FileManager.default.createDirectory(at: diagnosticURL.deletingLastPathComponent(), withIntermediateDirectories: true)
