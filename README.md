@@ -16,9 +16,11 @@ Four N icon variants can be selected in Settings: Moon N, Portal N, Comet N and 
 
 Auto-start supports Never, 1, 3, 5, 10, 15, 30 or 60 minutes of inactivity. Manually dismissing the veil starts a fresh cooldown. A locked or inactive session is never automatically unlocked by this app.
 
+No new veil is shown while the Mac is locked, asleep, in another user's session, or its session state cannot be established. A veil already visible before locking stays in place. Unlocking the Mac does not dismiss that veil; normal NahtVeil dismissal still applies. If the veil was hidden, the full idle delay starts again after the session becomes available.
+
 Auto-start also pauses while macOS reports an active request to keep the display awake, as used by video players, browser video playback, presentations and display-awake utilities. When that request ends, the full selected idle delay starts again. Background work or audio that only prevents system sleep does not pause auto-start. Manual activation still works. Players that do not request display wakefulness cannot be detected by this mechanism.
 
-While the veil is visible, it holds public macOS IOKit assertions against idle display sleep and idle system sleep, using the same power-management pattern as video playback. Both are released on dismissal, quit, manual OS lock, session deactivation or sleep. The app does not change the system's password policy, screen-saver preferences or login authorization rules. Manual Lock Screen, forced sleep, lid close and system power policy remain authoritative.
+While the veil is visible in an available session, it holds public macOS IOKit assertions against idle display sleep and idle system sleep, using the same power-management pattern as video playback. Both are released on dismissal, quit, manual OS lock, session deactivation or sleep. Lock and sleep preserve the existing cover while pausing NahtVeil authentication; its power assertions and authentication controls resume when the session is available again. The app does not change the system's password policy, screen-saver preferences or login authorization rules. Manual Lock Screen, forced sleep, lid close and system power policy remain authoritative.
 
 ## Input and authentication
 

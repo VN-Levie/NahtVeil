@@ -52,11 +52,19 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private var observers: [NSObjectProtocol] = []
     private let awake = AwakeLease()
     private let displayActivity = DisplayActivityMonitor()
+    private let sessionActivity: SessionActivityMonitor
+    private var sessionBlocked = true
+    private var displayLayoutPending = false
     private let preferences = UserDefaults.standard
-    private let diagnosticURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("NahtVeil/state.json")
+    private let diagnosticURL: URL
 
-    override init() {
+    override convenience init() {
+        self.init(sessionActivity: SessionActivityMonitor())
+    }
+    init(sessionActivity: SessionActivityMonitor, diagnosticURL: URL? = nil) {
+        self.sessionActivity = sessionActivity
+        self.diagnosticURL = diagnosticURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NahtVeil/state.json")
         let d = UserDefaults.standard
         theme = VeilTheme(rawValue: d.string(forKey: "theme") ?? "meteorShower") ?? .moonPond
         brightness = d.object(forKey: "brightness") == nil ? 0.65 : min(1, max(0.15, d.double(forKey: "brightness")))
@@ -91,11 +99,18 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main) { [weak self] _ in self?.screensChanged() })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "session-inactive") })
+            object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.sessionInactive) })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.sessionActive) })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "system-sleep") })
+            object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.willSleep) })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.didWake) })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"),
-            object: nil, queue: .main) { [weak self] _ in self?.hideOverlay(reason: "manual-lock") })
+            object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.screenLocked) })
+        observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.screenUnlocked) })
+        _ = sessionIsLocked()
         observers.append(DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in
                 self?.objectWillChange.send(); self?.refreshMenu(); self?.writeDiagnostics()
@@ -182,6 +197,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         performAuthorized { [weak self] in self?.hideOverlay(reason: reason) }
     }
     private func performAuthorized(force: Bool = false, action: @escaping () -> Void) {
+        guard !sessionIsLocked() else { return }
         guard force || (overlayVisible && requireAuthentication) else { action(); return }
         guard !authenticating else { return }
         stopTouchID()
@@ -195,6 +211,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             reason: t("Allow access to your desktop behind NahtVeil.", "Cho phép truy cập màn hình phía sau NahtVeil.")) { [weak self] success, message in
                 guard let self else { return }
                 self.authenticating = false
+                guard !self.sessionIsLocked() else { return }
                 if success { self.lastReason = "authentication-approved"; action() }
                 else {
                     self.lastReason = "authentication-cancelled"
@@ -267,6 +284,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         return panel
     }
     private func prepareTouchID() {
+        guard !sessionBlocked else { return }
         if touchIDMode.armsOnShow { startTouchID(); return }
         stopTouchID()
         guard overlayVisible, requireAuthentication, touchIDMode == .interaction, !authenticating,
@@ -277,13 +295,14 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private func startTouchID(resetRetries: Bool = true) {
         stopTouchID()
         if resetRetries { touchIDRetryCount = 0 }
-        guard overlayVisible, requireAuthentication, touchIDMode != .shortcutOnly, !authenticating,
+        guard !sessionBlocked, overlayVisible, requireAuthentication, touchIDMode != .shortcutOnly, !authenticating,
               let panel = mountTouchIDPanel() else { return }
         touchIDState = "waiting"
         panel.setPresentation(.waiting, text: t("Touch the Touch ID sensor", "Chạm cảm biến Touch ID"))
         let request = touchIDGeneration
         touchID.start(in: panel.host, reason: t("Unlock NahtVeil", "Mở khóa NahtVeil")) { [weak self] result in
-            guard let self, self.touchIDGeneration == request, self.overlayVisible, !self.authenticating else { return }
+            guard let self, self.touchIDGeneration == request, self.overlayVisible, !self.authenticating,
+                  !self.sessionIsLocked() else { return }
             switch result {
             case .authenticated:
                 self.hideOverlay(reason: "touch-id")
@@ -330,15 +349,23 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         cachedFrame = context.makeImage(); cachedFrameKey = key
         return cachedFrame
     }
-    private func screensChanged() {
+    func screensChanged() {
         displayCount = NSScreen.screens.count
+        displayLayoutPending = true
+        guard !sessionIsLocked() else { writeDiagnostics(); return }
+        if rebuildDisplayLayoutIfNeeded() { prepareTouchID() }
+        writeDiagnostics()
+    }
+    @discardableResult private func rebuildDisplayLayoutIfNeeded() -> Bool {
+        guard displayLayoutPending else { return false }
+        displayLayoutPending = false
         stopTouchID()
         if authenticating {
             authenticating = false; authentication.cancel()
             lastReason = "display-change-cancelled-authentication"
         }
-        if overlayVisible { destroyWindows(); makeWindows(); prepareTouchID() }
-        writeDiagnostics()
+        if overlayVisible { destroyWindows(); makeWindows() }
+        return true
     }
     func handleCoverKey(_ event: NSEvent) {
         if event.keyCode == 53 || shortcut.matches(event) {
@@ -346,6 +373,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         } else { recordBlockedInput() }
     }
     func recordBlockedInput() {
+        guard !sessionIsLocked() else { return }
         blockedInputCount += 1
         if touchIDMode.armsOnCoverInteraction && !touchID.active && !authenticating &&
             ["standby", "cancelled", "interrupted"].contains(touchIDState) { startTouchID() }
@@ -355,14 +383,33 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             self?.diagnosticsPending = false; self?.writeDiagnostics()
         }
     }
+    func receiveSessionEvent(_ event: SessionActivityMonitor.Event) {
+        sessionActivity.receive(event)
+        _ = sessionIsLocked()
+        writeDiagnostics()
+    }
     private func sessionIsLocked() -> Bool {
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
-        return session["CGSSessionScreenIsLocked"] as? Bool ?? false
+        let blocked = sessionActivity.refresh()
+        if blocked != sessionBlocked {
+            sessionBlocked = blocked
+            if blocked {
+                // Preserve the existing cover. Only stop work that must not run
+                // behind the macOS lock screen, including pending unlock callbacks.
+                stopTouchID(); authenticating = false; authentication.cancel(); awake.release()
+            } else {
+                lastDismissal = ProcessInfo.processInfo.systemUptime
+                rebuildDisplayLayoutIfNeeded()
+                if overlayVisible {
+                    if !awake.acquire() { awake.release() }
+                    prepareTouchID()
+                }
+            }
+        }
+        return blocked
     }
     private func checkIdle() {
         let now = ProcessInfo.processInfo.systemUptime
         let locked = sessionIsLocked()
-        if overlayVisible && locked { hideOverlay(reason: "system-lock"); return }
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
         lastObservedIdleSeconds = idle.isFinite ? max(0, min(86400, idle)) : 0
         // AwakeLease belongs to the visible veil; do not mistake it for video playback.
@@ -487,6 +534,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             "touchIDMode": touchIDMode.rawValue, "touchIDState": touchIDState, "touchIDActive": touchID.active,
             "observedIdleSeconds": lastObservedIdleSeconds,
             "displaySleepPrevention": displayActivity.displayInUse.map { $0 ? "active" : "inactive" } ?? "unknown",
+            "sessionBlocksActivation": sessionBlocked,
             "lastReason": lastReason, "updatedAt": ISO8601DateFormatter().string(from: Date())]
         do {
             try FileManager.default.createDirectory(at: diagnosticURL.deletingLastPathComponent(), withIntermediateDirectories: true)
