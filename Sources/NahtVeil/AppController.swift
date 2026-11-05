@@ -13,6 +13,16 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     @Published var requireAuthentication: Bool { didSet { savePreferences() } }
     @Published var touchIDMode: TouchIDActivation { didSet { savePreferences() } }
     @Published var iconStyle: IconStyle { didSet { savePreferences(); applyIcons() } }
+    @Published var showClock: Bool { didSet { savePreferences() } }
+    @Published var clockStyle: ClockStyle { didSet { savePreferences() } }
+    @Published var use24Hour: Bool { didSet { savePreferences() } }
+    @Published var showSeconds: Bool { didSet { savePreferences() } }
+    @Published var showDate: Bool { didSet { savePreferences() } }
+    @Published var dateStyle: DateDisplayStyle { didSet { savePreferences() } }
+    @Published var showMessage: Bool { didSet { savePreferences() } }
+    @Published var customMessage: String { didSet { savePreferences() } }
+    @Published var infoAlignment: InfoAlignment { didSet { savePreferences() } }
+    @Published var infoVertical: Double { didSet { savePreferences() } }
     @Published private(set) var shortcut: VeilShortcut
     @Published private(set) var recordingShortcut = false
     @Published private(set) var shortcutError: String?
@@ -75,6 +85,17 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         touchIDMode = TouchIDActivation(rawValue: d.string(forKey: "touchIDMode") ?? "")
             ?? (d.object(forKey: "autoTouchID") != nil && !d.bool(forKey: "autoTouchID") ? .shortcutOnly : .interaction)
         iconStyle = IconStyle(rawValue: d.string(forKey: "iconStyle") ?? "portalN") ?? .portalN
+        showClock = d.object(forKey: "showClock") == nil ? true : d.bool(forKey: "showClock")
+        clockStyle = ClockStyle(rawValue: d.string(forKey: "clockStyle") ?? "") ?? .digital
+        use24Hour = d.object(forKey: "use24Hour") == nil ? true : d.bool(forKey: "use24Hour")
+        showSeconds = d.bool(forKey: "showSeconds")
+        showDate = d.object(forKey: "showDate") == nil ? true : d.bool(forKey: "showDate")
+        dateStyle = DateDisplayStyle(rawValue: d.string(forKey: "dateStyle") ?? "") ?? .full
+        showMessage = d.bool(forKey: "showMessage")
+        customMessage = String((d.string(forKey: "customMessage") ?? "").prefix(InfoOverlayConfig.messageLimit))
+        infoAlignment = InfoAlignment(rawValue: d.string(forKey: "infoAlignment") ?? "") ?? .center
+        infoVertical = d.object(forKey: "infoVertical") == nil ? InfoOverlayConfig.defaultVertical
+            : min(1, max(0, d.double(forKey: "infoVertical")))
         if let data = d.data(forKey: "keyboardShortcut"),
            let saved = try? JSONDecoder().decode(VeilShortcut.self, from: data), saved.isValid {
             shortcut = saved
@@ -82,6 +103,20 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         super.init()
     }
     func t(_ en: String, _ vi: String) -> String { language.text(en, vi) }
+    var infoOverlay: InfoOverlayConfig {
+        InfoOverlayConfig(showClock: showClock, clockStyle: clockStyle, use24Hour: use24Hour, showSeconds: showSeconds,
+            showDate: showDate, dateStyle: dateStyle, showMessage: showMessage, message: customMessage, language: language,
+            alignment: infoAlignment, vertical: infoVertical, bottomReserve: touchIDReserve)
+    }
+    /// The Touch ID card sits at the bottom of the primary display; keep the clock above it.
+    private var touchIDReserve: Double {
+        guard requireAuthentication, touchIDMode != .shortcutOnly else { return 0 }
+        let height = NSScreen.screens.first?.frame.height ?? 900
+        return Double((36 + TouchIDPanel.cardSize.height + 24) / max(1, height))
+    }
+    /// Cover on the primary display (menu-bar screen). Touch ID, the password sheet and the clock live here.
+    var primaryCover: CoverWindow? { windows.first(where: \.isPrimary) ?? windows.first }
+    func showsInfo(in window: NSWindow?) -> Bool { window != nil && window === primaryCover }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launchEvent = NSAppleEventManager.shared().currentAppleEvent
@@ -202,7 +237,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         guard !authenticating else { return }
         stopTouchID()
         if windows.isEmpty && settingsWindow == nil { showSettingsWindow() }
-        guard let presentationWindow = windows.first(where: { $0.isKeyWindow }) ?? windows.first ?? settingsWindow else { return }
+        guard let presentationWindow = primaryCover ?? settingsWindow else { return }
         authenticating = true; errorMessage = nil; lastReason = "authentication-pending"; writeDiagnostics()
         // Keep every cover at statusBar + 1; macOS presents authentication in the selected cover.
         NSApp.activate(ignoringOtherApps: true)
@@ -216,7 +251,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
                 else {
                     self.lastReason = "authentication-cancelled"
                     if let message { self.errorMessage = message }
-                    if self.overlayVisible { self.windows.first?.makeKey(); self.prepareTouchID() }
+                    if self.overlayVisible { self.focusPrimaryCover(); self.prepareTouchID() }
                 }
                 self.writeDiagnostics()
             }
@@ -258,7 +293,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         displayCount = screens.count
         for (index, screen) in screens.enumerated() {
             let w = CoverWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            w.controller = self; w.title = "NahtVeil · Display \(index + 1)"
+            w.controller = self; w.isPrimary = index == 0; w.title = "NahtVeil · Display \(index + 1)"
             w.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
             w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             w.isOpaque = true; w.backgroundColor = .black; w.hasShadow = false
@@ -266,18 +301,21 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             w.contentView = CoverView(display: screen.frame, world: world, controller: self)
             w.setFrame(screen.frame, display: true); windows.append(w); w.orderFrontRegardless()
         }
-        NSApp.activate(ignoringOtherApps: true)
-        let mouse = NSEvent.mouseLocation
-        let key = windows.first(where: { $0.frame.contains(mouse) }) ?? windows[0]
-        key.makeKey(); key.makeFirstResponder(key.contentView)
+        focusPrimaryCover()
+    }
+    /// Keeps keyboard focus on the primary cover so Touch ID never moves to whichever display was clicked.
+    private func focusPrimaryCover() {
+        guard let cover = primaryCover else { return }
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if !cover.isKeyWindow { cover.makeKey() }
+        if cover.firstResponder !== cover.contentView { cover.makeFirstResponder(cover.contentView) }
     }
     private func destroyWindows() {
         for w in windows { w.orderOut(nil); w.close() }
         windows.removeAll()
     }
     private func mountTouchIDPanel() -> TouchIDPanel? {
-        guard let cover = windows.first(where: { $0.isKeyWindow }) ?? windows.first,
-              let content = cover.contentView else { return nil }
+        guard let cover = primaryCover, let content = cover.contentView else { return nil }
         let panel = TouchIDPanel(controller: self)
         panel.frame.origin = NSPoint(x: max(12, (content.bounds.width - panel.frame.width) / 2), y: 36)
         content.addSubview(panel); panel.layoutSubtreeIfNeeded(); touchIDPanel = panel
@@ -375,6 +413,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     func recordBlockedInput() {
         guard !sessionIsLocked() else { return }
         blockedInputCount += 1
+        if overlayVisible && !authenticating { focusPrimaryCover() }
         if touchIDMode.armsOnCoverInteraction && !touchID.active && !authenticating &&
             ["standby", "cancelled", "interrupted"].contains(touchIDState) { startTouchID() }
         guard !diagnosticsPending else { return }
@@ -431,6 +470,11 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         preferences.set(requireAuthentication, forKey: "requireAuthentication")
         preferences.set(touchIDMode.rawValue, forKey: "touchIDMode")
         preferences.set(iconStyle.rawValue, forKey: "iconStyle")
+        preferences.set(showClock, forKey: "showClock"); preferences.set(clockStyle.rawValue, forKey: "clockStyle")
+        preferences.set(use24Hour, forKey: "use24Hour"); preferences.set(showSeconds, forKey: "showSeconds")
+        preferences.set(showDate, forKey: "showDate"); preferences.set(dateStyle.rawValue, forKey: "dateStyle")
+        preferences.set(showMessage, forKey: "showMessage"); preferences.set(customMessage, forKey: "customMessage")
+        preferences.set(infoAlignment.rawValue, forKey: "infoAlignment"); preferences.set(infoVertical, forKey: "infoVertical")
         if let data = try? JSONEncoder().encode(shortcut) { preferences.set(data, forKey: "keyboardShortcut") }
     }
     private func applyDockPolicy() {
@@ -531,7 +575,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             "keyboardShortcut": shortcut.displayString, "recordingShortcut": recordingShortcut,
             "idleMinutes": idleMinutes, "language": language.rawValue, "hideDock": hideDock,
             "requireAuthentication": requireAuthentication, "authenticating": authenticating,
-            "touchIDMode": touchIDMode.rawValue, "touchIDState": touchIDState, "touchIDActive": touchID.active,
+            "touchIDMode": touchIDMode.rawValue,
+            "showClock": showClock, "clockStyle": clockStyle.rawValue, "showDate": showDate, "showMessage": showMessage, "touchIDState": touchIDState, "touchIDActive": touchID.active,
             "observedIdleSeconds": lastObservedIdleSeconds,
             "displaySleepPrevention": displayActivity.displayInUse.map { $0 ? "active" : "inactive" } ?? "unknown",
             "sessionBlocksActivation": sessionBlocked,

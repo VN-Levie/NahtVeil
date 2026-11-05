@@ -10,6 +10,19 @@ The **Preview** tab plays the scene inside the app without blocking desktop inte
 
 Five scenes are included: Moonlit Pond, Midnight Rain, Firefly Forest, Star Voyage and Meteor Shower. Their effective art grid is 1280×720, with slow camera drift, animated details and environmental light changes. Brightness, scene, icon, language and idle delay are saved locally. English is the default; Vietnamese is available in Settings.
 
+## Clock, date and message
+
+The **Clock & message** tab adds information to the veil, with a live preview:
+
+- **Clock:** on or off, four styles (Digital, Minimal, Pixel, Analog), 24-hour or AM/PM, optional seconds (second hand on Analog).
+- **Date:** on or off, eight formats (full, long, short, weekday with numbers, weekday with day and month, numeric, dotted, ISO). Follows the app language.
+- **Custom message:** on or off, up to 200 characters, edited directly in the tab.
+- **Position:** align left, center or right. Drag the clock in the preview to move it up or down, or choose Top, Middle, Bottom or Default. When Touch ID unlocking is on, the clock always stays above the Touch ID card.
+
+The clock, date and message appear only on the primary display (the one with the menu bar). The Touch ID card and the password sheet also stay on that display. Clicking another display does not move them.
+
+The clock and date are shown by default; the message is off until enabled.
+
 Four N icon variants can be selected in Settings: Moon N, Portal N, Comet N and Tide N. Portal N is the selected default for the shipped bundle.
 
 ## Inactivity and power

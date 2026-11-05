@@ -19,7 +19,9 @@ final class AwakeLease {
 
 final class CoverWindow: NSWindow {
     weak var controller: AppController?
-    override var canBecomeKey: Bool { true }
+    var isPrimary = false
+    /// Only the primary cover takes keyboard focus; clicks elsewhere must not move Touch ID.
+    override var canBecomeKey: Bool { isPrimary }
     override var canBecomeMain: Bool { false }
     override func keyDown(with event: NSEvent) { controller?.handleCoverKey(event) }
     override func keyUp(with event: NSEvent) {}
@@ -52,6 +54,9 @@ final class CoverView: NSView {
             context.draw(image, in: NSRect(origin: .zero, size: worldFrame.size))
         }
         NSGraphicsContext.restoreGraphicsState()
+        if controller.showsInfo(in: window) {
+            InfoOverlayRenderer.draw(controller.infoOverlay, in: bounds, brightness: controller.brightness)
+        }
     }
     override func keyDown(with event: NSEvent) { controller?.handleCoverKey(event) }
     override func keyUp(with event: NSEvent) {}

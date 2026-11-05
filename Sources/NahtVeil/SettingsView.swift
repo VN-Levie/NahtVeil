@@ -50,8 +50,9 @@ struct SettingsView: View {
                 Picker("", selection: $selectedTab) {
                     Text(controller.t("Scenes", "Các kiểu")).tag("scenes")
                     Text(controller.t("Preview", "Xem trước")).tag("preview")
+                    Text(controller.t("Clock & message", "Đồng hồ & thông điệp")).tag("clock")
                     Text(controller.t("Settings", "Cài đặt")).tag("settings")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 360)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 540)
                 if selectedTab == "scenes" {
                   LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 15) {
                     ForEach(VeilTheme.allCases, id: \.rawValue) { theme in
@@ -79,12 +80,14 @@ struct SettingsView: View {
                             Spacer()
                             Toggle(controller.t("Display layout", "Bố cục màn hình"), isOn: $layoutPreview)
                         }
-                        LiveScenePreview(theme: controller.theme, brightness: controller.brightness, layout: layoutPreview)
+                        LiveScenePreview(theme: controller.theme, brightness: controller.brightness, layout: layoutPreview,
+                                         info: controller.infoOverlay)
                             .frame(height: 420).clipShape(RoundedRectangle(cornerRadius: 15))
                         Text(controller.t("Preview only — your desktop stays interactive.", "Chỉ xem trước — màn hình làm việc vẫn thao tác bình thường."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if selectedTab == "clock" { clockTab }
                 if selectedTab == "settings" {
                 HStack(spacing: 18) {
                     ForEach(IconStyle.allCases, id: \.rawValue) { style in
@@ -199,6 +202,92 @@ struct SettingsView: View {
         }
         .background(Color(red: 0.055, green: 0.065, blue: 0.105))
         .preferredColorScheme(.dark)
+    }
+    private var verticalPreset: Double? {
+        [1.0, 0.5, 0.0, InfoOverlayConfig.defaultVertical].first { abs($0 - controller.infoVertical) < 0.001 }
+    }
+    private var clockTab: some View {
+        let sample = Date()
+        let primary = NSScreen.screens.first?.frame.size ?? NSSize(width: 16, height: 9)
+        let message = Binding<String>(get: { controller.customMessage },
+            set: { controller.customMessage = String($0.prefix(InfoOverlayConfig.messageLimit)) })
+        return VStack(alignment: .leading, spacing: 18) {
+            LiveScenePreview(theme: controller.theme, brightness: controller.brightness, layout: false, info: controller.infoOverlay,
+                             onVerticalChange: { controller.infoVertical = $0 })
+                .aspectRatio(primary.width / max(1, primary.height), contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 15))
+                .frame(maxWidth: .infinity, maxHeight: 340)
+            Text(controller.t("Drag the clock in the preview to move it up or down. Shown only on the primary display, together with the Touch ID card.",
+                              "Kéo đồng hồ trong khung xem trước để chỉnh cao thấp. Chỉ hiện trên màn hình chính, cùng màn hình với ô quét vân tay."))
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                settingRow(controller.t("Alignment", "Căn lề"), icon: "align.horizontal.center") {
+                    Picker("", selection: $controller.infoAlignment) {
+                        Text(controller.t("Left", "Trái")).tag(InfoAlignment.left)
+                        Text(controller.t("Center", "Giữa")).tag(InfoAlignment.center)
+                        Text(controller.t("Right", "Phải")).tag(InfoAlignment.right)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                }
+                settingRow(controller.t("Height", "Độ cao"), icon: "arrow.up.and.down") {
+                    Text("\(Int((controller.infoVertical * 100).rounded()))%")
+                        .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+                    Picker("", selection: Binding(get: { verticalPreset }, set: { if let v = $0 { controller.infoVertical = v } })) {
+                        Text(controller.t("Top", "Trên")).tag(Optional(1.0))
+                        Text(controller.t("Middle", "Giữa")).tag(Optional(0.5))
+                        Text(controller.t("Bottom", "Dưới")).tag(Optional(0.0))
+                        Text(controller.t("Default", "Mặc định")).tag(Optional(InfoOverlayConfig.defaultVertical))
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 300)
+                }
+                Divider().opacity(0.4)
+                settingRow(controller.t("Show clock", "Hiện đồng hồ"), icon: "clock") {
+                    Toggle("", isOn: $controller.showClock).labelsHidden().toggleStyle(.switch)
+                }
+                if controller.showClock {
+                    settingRow(controller.t("Clock style", "Kiểu đồng hồ"), icon: "paintpalette") {
+                        Picker("", selection: $controller.clockStyle) {
+                            ForEach(ClockStyle.allCases, id: \.rawValue) { Text($0.title(controller.language)).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 300)
+                    }
+                    if controller.clockStyle != .analog {
+                        settingRow(controller.t("24-hour time", "Định dạng 24 giờ"), icon: "24.circle") {
+                            Toggle("", isOn: $controller.use24Hour).labelsHidden().toggleStyle(.switch)
+                        }
+                    }
+                    settingRow(controller.clockStyle == .analog ? controller.t("Second hand", "Kim giây") : controller.t("Show seconds", "Hiện giây"),
+                               icon: "stopwatch") {
+                        Toggle("", isOn: $controller.showSeconds).labelsHidden().toggleStyle(.switch)
+                    }
+                }
+                Divider().opacity(0.4)
+                settingRow(controller.t("Show date", "Hiện ngày tháng năm"), icon: "calendar") {
+                    Toggle("", isOn: $controller.showDate).labelsHidden().toggleStyle(.switch)
+                }
+                if controller.showDate {
+                    settingRow(controller.t("Date format", "Định dạng ngày"), icon: "textformat") {
+                        Picker("", selection: $controller.dateStyle) {
+                            ForEach(DateDisplayStyle.allCases, id: \.rawValue) { style in
+                                Text(InfoOverlayRenderer.dateText(InfoOverlayConfig(dateStyle: style, language: controller.language), date: sample))
+                                    .tag(style)
+                            }
+                        }.labelsHidden().frame(width: 300)
+                    }
+                }
+                Divider().opacity(0.4)
+                settingRow(controller.t("Custom message", "Thông điệp riêng"), icon: "text.bubble") {
+                    Toggle("", isOn: $controller.showMessage).labelsHidden().toggleStyle(.switch)
+                }
+                if controller.showMessage {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        TextField(controller.t("e.g. Back in 10 minutes", "Ví dụ: Mình quay lại sau 10 phút"),
+                                  text: message, axis: .vertical)
+                            .lineLimit(2...5).textFieldStyle(.roundedBorder)
+                        Text("\(controller.customMessage.count)/\(InfoOverlayConfig.messageLimit)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.horizontal, 18).padding(.bottom, 14)
+                }
+            }
+            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
+        }
     }
     private func sceneCard(_ theme: VeilTheme) -> some View {
         let selected = controller.theme == theme

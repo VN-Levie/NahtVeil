@@ -6,13 +6,14 @@ enum TouchIDPresentation {
 
 /// App-owned presentation around the unmodified macOS biometric control.
 final class TouchIDPanel: NSView {
+    static let cardSize = NSSize(width: 248, height: 280)
     let host = NSView()
     private let status: NSTextField
     private let artwork = TouchIDArtworkView(frame: NSRect(x: 0, y: 0, width: 148, height: 144))
 
     init(controller: AppController) {
         status = NSTextField(wrappingLabelWithString: "")
-        super.init(frame: NSRect(x: 0, y: 0, width: 248, height: 280))
+        super.init(frame: NSRect(origin: .zero, size: Self.cardSize))
         wantsLayer = true
         layer?.cornerRadius = 20
         layer?.backgroundColor = NSColor(red: 0.038, green: 0.040, blue: 0.056, alpha: 0.98).cgColor
