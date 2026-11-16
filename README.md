@@ -35,6 +35,10 @@ Auto-start also pauses while macOS reports an active request to keep the display
 
 While the veil is visible in an available session, it holds public macOS IOKit assertions against idle display sleep and idle system sleep, using the same power-management pattern as video playback. Both are released on dismissal, quit, manual OS lock, session deactivation or sleep. Lock and sleep preserve the existing cover while pausing NahtVeil authentication; its power assertions and authentication controls resume when the session is available again. The app does not change the system's password policy, screen-saver preferences or login authorization rules. Manual Lock Screen, forced sleep, lid close and system power policy remain authoritative.
 
+## NahtHub
+
+With **Allow NahtHub to turn it on** (Settings, off by default), the owner's devices paired in NahtHub can show the veil remotely through `nahtveil://show-remote`. That route only shows the veil; it never dismisses it, so dismissal still follows the settings below. NahtHub reads whether the veil is up from NahtVeil's state file.
+
 ## Input and authentication
 
 Cover windows absorb clicks, scrolling and typing directed at the veil. Escape and the configured shortcut request dismissal. An optional **Authenticate to dismiss** setting uses macOS LocalAuthentication's default owner-authentication requirement for Touch ID or the Mac account password. The system authorization UI is anchored to the selected cover window through `LARight.authorize(localizedReason:in:completion:)`. NahtVeil does not receive or store the password. App-level Quit, Settings and public URL dismissal routes use the same gate. Cancelling authentication retains the veil. OS lock/sleep/logout teardown is not blocked.
