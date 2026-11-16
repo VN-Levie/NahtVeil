@@ -137,6 +137,15 @@ struct SettingsView: View {
                             .font(.system(.callout, design: .monospaced)).frame(width: 40, alignment: .trailing)
                     }
                     Divider().opacity(0.4)
+                    settingRow(controller.t("Allow NahtHub to turn it on", "Cho phép NahtHub bật lớp phủ"), icon: "antenna.radiowaves.left.and.right") {
+                        Toggle("", isOn: $controller.allowNahtHub).labelsHidden().toggleStyle(.switch)
+                    }
+                    HStack {
+                        Text(controller.t("Your paired devices can turn the veil on from anywhere, never off.", "Thiết bị đã ghép bật được lớp phủ từ xa, không tắt được."))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                    }.padding(.horizontal, 18).padding(.bottom, 12)
+                    Divider().opacity(0.4)
                     settingRow(controller.t("Authenticate to dismiss", "Xác thực để tắt lớp phủ"), icon: "touchid") {
                         Toggle("", isOn: $controller.requireAuthentication).labelsHidden().toggleStyle(.switch)
                     }

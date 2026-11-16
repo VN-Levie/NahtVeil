@@ -11,6 +11,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     @Published var hideDock: Bool { didSet { savePreferences(); applyDockPolicy() } }
     @Published var language: AppLanguage { didSet { savePreferences(); refreshMenu() } }
     @Published var requireAuthentication: Bool { didSet { savePreferences() } }
+    /// Lets NahtHub (the owner's paired devices) turn the veil on. Never off.
+    @Published var allowNahtHub: Bool { didSet { savePreferences() } }
     @Published var touchIDMode: TouchIDActivation { didSet { savePreferences() } }
     @Published var iconStyle: IconStyle { didSet { savePreferences(); applyIcons() } }
     @Published var showClock: Bool { didSet { savePreferences() } }
@@ -82,6 +84,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         hideDock = d.bool(forKey: "hideDock")
         language = AppLanguage(rawValue: d.string(forKey: "language") ?? "en") ?? .english
         requireAuthentication = d.bool(forKey: "requireAuthentication")
+        allowNahtHub = d.bool(forKey: "allowNahtHub")
         touchIDMode = TouchIDActivation(rawValue: d.string(forKey: "touchIDMode") ?? "")
             ?? (d.object(forKey: "autoTouchID") != nil && !d.bool(forKey: "autoTouchID") ? .shortcutOnly : .interaction)
         iconStyle = IconStyle(rawValue: d.string(forKey: "iconStyle") ?? "portalN") ?? .portalN
@@ -171,6 +174,9 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
                 self.overlayVisible ? self.hideOverlay(reason: "url") : self.showOverlay(reason: "url")
             }
             case "show": performAuthorized(force: requireAuthentication) { [weak self] in self?.showOverlay(reason: "url") }
+            // From NahtHub: only turns the veil on, and only when the owner allowed it.
+            case "show-remote":
+                if allowNahtHub { showOverlay(reason: "nahthub") } else { lastReason = "nahthub-not-allowed"; writeDiagnostics() }
             case "hide": requestDismiss(reason: "url")
             case "settings": showSettings()
             default: break
@@ -468,6 +474,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         preferences.set(idleMinutes, forKey: "idleMinutes"); preferences.set(hideDock, forKey: "hideDock")
         preferences.set(language.rawValue, forKey: "language"); writeDiagnostics()
         preferences.set(requireAuthentication, forKey: "requireAuthentication")
+        preferences.set(allowNahtHub, forKey: "allowNahtHub")
         preferences.set(touchIDMode.rawValue, forKey: "touchIDMode")
         preferences.set(iconStyle.rawValue, forKey: "iconStyle")
         preferences.set(showClock, forKey: "showClock"); preferences.set(clockStyle.rawValue, forKey: "clockStyle")
@@ -575,6 +582,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             "keyboardShortcut": shortcut.displayString, "recordingShortcut": recordingShortcut,
             "idleMinutes": idleMinutes, "language": language.rawValue, "hideDock": hideDock,
             "requireAuthentication": requireAuthentication, "authenticating": authenticating,
+            "allowNahtHub": allowNahtHub,
             "touchIDMode": touchIDMode.rawValue,
             "showClock": showClock, "clockStyle": clockStyle.rawValue, "showDate": showDate, "showMessage": showMessage, "touchIDState": touchIDState, "touchIDActive": touchID.active,
             "observedIdleSeconds": lastObservedIdleSeconds,
