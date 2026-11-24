@@ -484,6 +484,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         preferences.set(infoAlignment.rawValue, forKey: "infoAlignment"); preferences.set(infoVertical, forKey: "infoVertical")
         if let data = try? JSONEncoder().encode(shortcut) { preferences.set(data, forKey: "keyboardShortcut") }
     }
+    /// Info.plist sets LSUIElement, so launch starts without a Dock tile; only "show in Dock" needs a switch.
     private func applyDockPolicy() {
         guard ready else { return }
         NSApp.setActivationPolicy(hideDock ? .accessory : .regular)
