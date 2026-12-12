@@ -1,6 +1,10 @@
 # NahtVeil
 
-A pixel-art cover for macOS. One animated scene spans your displays while your apps keep running. Show the time, date or a short message, and choose whether dismissing the cover requires Touch ID or your Mac password.
+**Keep your desktop private while your AI agents keep working.**
+
+Step away from your Mac without interrupting desktop automation. NahtVeil covers all your displays with one animated pixel-art scene and blocks accidental clicks and keystrokes.
+
+Show the time, date or a short message, and choose whether dismissing the cover requires Touch ID or your Mac password.
 
 **[Download NahtVeil 1.1.0 for Mac](https://github.com/VN-Levie/NahtVeil/releases/download/v1.1.0/NahtVeil-1.1.0-macOS-universal.zip)** · macOS 13 or later · Apple Silicon and Intel · English and Vietnamese
 
