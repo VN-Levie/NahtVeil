@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import QuartzCore
 import Carbon
 import ServiceManagement
 import VeilCore
@@ -11,7 +12,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     @Published var hideDock: Bool { didSet { savePreferences(); applyDockPolicy() } }
     @Published var language: AppLanguage { didSet { savePreferences(); refreshMenu() } }
     @Published var requireAuthentication: Bool { didSet { savePreferences() } }
-    /// Lets NahtHub (the owner's paired devices) turn the veil on. Never off.
+    @Published var allowURLCommands: Bool { didSet { savePreferences() } }
+    /// An optional show-only URL used by NahtHub. Local senders are not authenticated.
     @Published var allowNahtHub: Bool { didSet { savePreferences() } }
     @Published var touchIDMode: TouchIDActivation { didSet { savePreferences() } }
     @Published var iconStyle: IconStyle { didSet { savePreferences(); applyIcons() } }
@@ -33,6 +35,21 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     @Published private(set) var errorMessage: String?
     @Published private(set) var loginEnabled = false
     @Published private(set) var loginNeedsApproval = false
+    private var updates: AppUpdates?
+    var updateRelaunching = false
+    @Published private(set) var automaticUpdates = false
+    var hasUpdater: Bool { updates != nil }
+    var updateAllowed: Bool {
+        !overlayVisible && !authenticating && !touchID.active && !sessionBlocked &&
+            !displaysSleeping && !recordingShortcut
+    }
+    func canBeginUpdate() -> Bool { !sessionIsLocked() && updateAllowed }
+    @MainActor func checkForUpdates() { updates?.check() }
+    @MainActor func setAutomaticUpdates(_ enabled: Bool) {
+        guard let updates, canBeginUpdate() else { return }
+        updates.automatic = enabled
+        automaticUpdates = updates.automatic
+    }
     private var ready = false
     private var handledLaunchURL = false
     private var windows: [CoverWindow] = []
@@ -43,12 +60,16 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     private var epoch = ProcessInfo.processInfo.systemUptime
     private(set) var sceneTime: TimeInterval = 0
     private var animationTimer: Timer?
-    private var cachedFrame: CGImage?
-    private var cachedFrameKey = ""
+    private let frames = SceneFrames()
+    private(set) var displaysSleeping = false
+    @Published private(set) var previewFPS = 0
+    private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    var isAnimating: Bool { animationTimer?.isValid == true }
+    private var playbackFPS: Int { sessionBlocked || displaysSleeping ? 0 : (lowPower ? 6 : 12) }
     private var lastReason = "launch"
     private var blockedInputCount = 0
     private var lastObservedIdleSeconds = 0.0
-    private var idleObservationTick = 0
+    private var lastDiagnostics = -Double.infinity
     private var diagnosticsPending = false
     private var authenticating = false
     private var authorizedQuit = false
@@ -84,6 +105,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         hideDock = d.bool(forKey: "hideDock")
         language = AppLanguage(rawValue: d.string(forKey: "language") ?? "en") ?? .english
         requireAuthentication = d.bool(forKey: "requireAuthentication")
+        allowURLCommands = d.bool(forKey: "allowURLCommands")
         allowNahtHub = d.bool(forKey: "allowNahtHub")
         touchIDMode = TouchIDActivation(rawValue: d.string(forKey: "touchIDMode") ?? "")
             ?? (d.object(forKey: "autoTouchID") != nil && !d.bool(forKey: "autoTouchID") ? .shortcutOnly : .interaction)
@@ -144,16 +166,31 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.willSleep) })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.didWake) })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.setDisplaysSleeping(true) })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.setDisplaysSleeping(false) })
+        observers.append(NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange,
+            object: nil, queue: .main) { [weak self] _ in
+                self?.setLowPower(ProcessInfo.processInfo.isLowPowerModeEnabled)
+            })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"),
             object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.screenLocked) })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"),
             object: nil, queue: .main) { [weak self] _ in self?.receiveSessionEvent(.screenUnlocked) })
         _ = sessionIsLocked()
+        if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+            let updater = AppUpdates(owner: self)
+            updates = updater
+            automaticUpdates = updater.automatic
+            refreshMenu()
+        }
         observers.append(DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in
                 self?.objectWillChange.send(); self?.refreshMenu(); self?.writeDiagnostics()
             })
         idleTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkIdle() }
+        idleTimer?.tolerance = 0.15
         RunLoop.main.add(idleTimer!, forMode: .common)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self else { return }
@@ -167,19 +204,20 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         handledLaunchURL = true
-        for url in urls where url.scheme == "nahtveil" {
-            switch url.host {
-            case "toggle": performAuthorized(force: requireAuthentication) { [weak self] in
-                guard let self else { return }
-                self.overlayVisible ? self.hideOverlay(reason: "url") : self.showOverlay(reason: "url")
-            }
-            case "show": performAuthorized(force: requireAuthentication) { [weak self] in self?.showOverlay(reason: "url") }
-            // From NahtHub: only turns the veil on, and only when the owner allowed it.
-            case "show-remote":
-                if allowNahtHub { showOverlay(reason: "nahthub") } else { lastReason = "nahthub-not-allowed"; writeDiagnostics() }
-            case "hide": requestDismiss(reason: "url")
-            case "settings": showSettings()
-            default: break
+        for url in urls {
+            guard let command = URLCommand.allowed(url, general: allowURLCommands, remote: allowNahtHub),
+                  !sessionIsLocked(), !displaysSleeping, !updateRelaunching else { continue }
+            switch command {
+            case .toggle:
+                let dismiss = overlayVisible
+                performAuthorized(force: requireAuthentication) { [weak self] in
+                    guard let self, self.overlayVisible == dismiss else { return }
+                    dismiss ? self.hideOverlay(reason: "url") : self.showOverlay(reason: "url")
+                }
+            case .show: performAuthorized(force: requireAuthentication) { [weak self] in self?.showOverlay(reason: "url") }
+            case .remoteShow: showOverlay(reason: "nahthub")
+            case .hide: requestDismiss(reason: "url")
+            case .settings: showSettings()
             }
         }
         application.reply(toOpenOrPrint: .success)
@@ -263,7 +301,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             }
     }
     func showOverlay(reason: String = "preview") {
-        guard !overlayVisible, !sessionIsLocked() else { return }
+        guard !overlayVisible, !displaysSleeping, !updateRelaunching, !sessionIsLocked() else { return }
         endShortcutRecording()
         overlayVisible = true; lastReason = reason; epoch = ProcessInfo.processInfo.systemUptime; sceneTime = 0
         settingsWindow?.orderOut(nil)
@@ -273,14 +311,9 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             showSettingsWindow(); writeDiagnostics(); return
         }
         makeWindows()
+        guard overlayVisible, !windows.isEmpty else { return }
         prepareTouchID()
-        animationTimer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in
-            guard let self, self.overlayVisible else { return }
-            self.sceneTime = ProcessInfo.processInfo.systemUptime - self.epoch
-            self.touchIDPanel?.updateAnimation(time: self.sceneTime)
-            self.windows.forEach { $0.contentView?.needsDisplay = true }
-        }
-        RunLoop.main.add(animationTimer!, forMode: .common)
+        syncPlayback()
         refreshMenu(); writeDiagnostics()
     }
     func hideOverlay(reason: String = "escape") {
@@ -288,7 +321,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         authenticating = false; authentication.cancel()
         guard overlayVisible else { return }
         overlayVisible = false; lastDismissal = ProcessInfo.processInfo.systemUptime; lastReason = reason
-        animationTimer?.invalidate(); animationTimer = nil; cachedFrame = nil; cachedFrameKey = ""
+        syncPlayback()
         destroyWindows(); awake.release(); refreshMenu(); writeDiagnostics()
         NSApp.hide(nil)
     }
@@ -297,6 +330,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         guard let first = screens.first else { hideOverlay(reason: "no-displays"); return }
         let world = DisplayLayout.union(of: screens.map(\.frame)) ?? first.frame
         displayCount = screens.count
+        let firstFrame = frames.frame(theme: theme, brightness: brightness, world: world.size, time: sceneTime)
+        let date = Date()
         for (index, screen) in screens.enumerated() {
             let w = CoverWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.controller = self; w.isPrimary = index == 0; w.title = "NahtVeil · Display \(index + 1)"
@@ -304,7 +339,11 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
             w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             w.isOpaque = true; w.backgroundColor = .black; w.hasShadow = false
             w.hidesOnDeactivate = false; w.isReleasedWhenClosed = false; w.ignoresMouseEvents = false
-            w.contentView = CoverView(display: screen.frame, world: world, controller: self)
+            let view = CoverView(display: screen.frame, world: world, controller: self)
+            w.contentView = view
+            if let firstFrame {
+                view.present(firstFrame, info: index == 0 ? infoOverlay : nil, brightness: brightness, date: date)
+            }
             w.setFrame(screen.frame, display: true); windows.append(w); w.orderFrontRegardless()
         }
         focusPrimaryCover()
@@ -376,23 +415,57 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         touchIDGeneration &+= 1; touchID.cancel()
         touchIDPanel?.removeFromSuperview(); touchIDPanel = nil; touchIDState = "off"
     }
-    /// One shared frame per tick gives every screen exactly the same scene/time.
-    func sceneFrame(worldSize: NSSize) -> CGImage? {
-        guard worldSize.width > 0, worldSize.height > 0 else { return nil }
-        let key = "\(theme.rawValue)-\(brightness)-\(worldSize.width)-\(worldSize.height)-\(Int(sceneTime * 12))"
-        if key == cachedFrameKey { return cachedFrame }
-        let scale = min(1, 1920 / max(worldSize.width, worldSize.height))
-        let width = max(1, Int(ceil(worldSize.width * scale))), height = max(1, Int(ceil(worldSize.height * scale)))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return cachedFrame }
-        let previousContext = NSGraphicsContext.current
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        PixelSceneRenderer.draw(theme: theme, in: NSRect(x: 0, y: 0, width: width, height: height),
-            time: sceneTime, seed: 11, brightness: brightness)
-        NSGraphicsContext.current = previousContext
-        cachedFrame = context.makeImage(); cachedFrameKey = key
-        return cachedFrame
+    func setDisplaysSleeping(_ sleeping: Bool) {
+        guard displaysSleeping != sleeping else { return }
+        displaysSleeping = sleeping
+        if !sleeping, !sessionIsLocked(), rebuildDisplayLayoutIfNeeded() { prepareTouchID() }
+        syncPlayback()
     }
+
+    func setLowPower(_ enabled: Bool) {
+        guard lowPower != enabled else { return }
+        lowPower = enabled
+        syncPlayback()
+    }
+
+    /// Never schedule a second timer on repeated visibility or power events.
+    /// A blocked session retains the last presented image without rendering.
+    private func syncPlayback() {
+        let rate = playbackFPS
+        let previewRate = overlayVisible ? 0 : rate
+        if previewFPS != previewRate { previewFPS = previewRate }
+        guard rate > 0, overlayVisible, !windows.isEmpty else {
+            animationTimer?.invalidate()
+            animationTimer = nil
+            frames.reset()
+            return
+        }
+        let interval = 1 / Double(rate)
+        guard animationTimer?.timeInterval != interval else { return }
+        animationTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.presentFrame()
+        }
+        timer.tolerance = interval * 0.06
+        animationTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func presentFrame() {
+        guard overlayVisible, playbackFPS > 0, let view = primaryCover?.contentView as? CoverView else { return }
+        sceneTime = ProcessInfo.processInfo.systemUptime - epoch
+        touchIDPanel?.updateAnimation(time: sceneTime)
+        guard let frame = frames.frame(theme: theme, brightness: brightness, world: view.worldFrame.size, time: sceneTime) else { return }
+        let date = Date()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for window in windows {
+            (window.contentView as? CoverView)?.present(frame, info: window.isPrimary ? infoOverlay : nil,
+                                                       brightness: brightness, date: date)
+        }
+    }
+
     func screensChanged() {
         displayCount = NSScreen.screens.count
         displayLayoutPending = true
@@ -401,14 +474,18 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         writeDiagnostics()
     }
     @discardableResult private func rebuildDisplayLayoutIfNeeded() -> Bool {
-        guard displayLayoutPending else { return false }
+        guard displayLayoutPending, !displaysSleeping else { return false }
         displayLayoutPending = false
         stopTouchID()
         if authenticating {
             authenticating = false; authentication.cancel()
             lastReason = "display-change-cancelled-authentication"
         }
-        if overlayVisible { destroyWindows(); makeWindows() }
+        if overlayVisible {
+            destroyWindows()
+            makeWindows()
+            syncPlayback()
+        }
         return true
     }
     func handleCoverKey(_ event: NSEvent) {
@@ -449,18 +526,22 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
                     prepareTouchID()
                 }
             }
+            syncPlayback()
         }
         return blocked
     }
     private func checkIdle() {
         let now = ProcessInfo.processInfo.systemUptime
+        let wasBlocked = sessionBlocked
         let locked = sessionIsLocked()
+        if wasBlocked != locked { writeDiagnostics() }
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
         lastObservedIdleSeconds = idle.isFinite ? max(0, min(86400, idle)) : 0
         // AwakeLease belongs to the visible veil; do not mistake it for video playback.
         if !overlayVisible && !locked && idleMinutes > 0 { displayActivity.poll(now: now) }
-        idleObservationTick += 1
-        if idleObservationTick % 5 == 0 { writeDiagnostics() }
+        // State changes are published immediately. NahtHub reads state on
+        // demand; idle seconds only need an occasional diagnostic refresh.
+        if now - lastDiagnostics >= 30 { writeDiagnostics() }
         if !recordingShortcut && IdlePolicy.shouldActivate(idleSeconds: idle, now: now, delayMinutes: idleMinutes,
             visible: overlayVisible, sessionLocked: locked, lastDismissal: lastDismissal,
             displayInUse: displayActivity.displayInUse != false,
@@ -474,6 +555,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         preferences.set(idleMinutes, forKey: "idleMinutes"); preferences.set(hideDock, forKey: "hideDock")
         preferences.set(language.rawValue, forKey: "language"); writeDiagnostics()
         preferences.set(requireAuthentication, forKey: "requireAuthentication")
+        preferences.set(allowURLCommands, forKey: "allowURLCommands")
         preferences.set(allowNahtHub, forKey: "allowNahtHub")
         preferences.set(touchIDMode.rawValue, forKey: "touchIDMode")
         preferences.set(iconStyle.rawValue, forKey: "iconStyle")
@@ -549,6 +631,8 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         let settings = NSMenuItem(title: t("Settings…", "Cài đặt…"), action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self; menu.addItem(settings)
+        MainActor.assumeIsolated { updates?.addCommands(to: menu) }
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: t("Quit NahtVeil", "Thoát NahtVeil"), action: #selector(quit), keyEquivalent: "q")
         quit.target = self; menu.addItem(quit)
         statusItem?.menu = menu
@@ -567,6 +651,12 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         if LaunchContext.isSystemTermination(NSAppleEventManager.shared().currentAppleEvent) {
             authorizedQuit = true; hideOverlay(reason: "system-termination"); return .terminateNow
         }
+        if updateRelaunching && !canBeginUpdate() {
+            // A lock or display sleep can arrive after Sparkle's last check.
+            // Resume normal overlay behavior even if no abort callback follows.
+            updateRelaunching = false
+            return .terminateCancel
+        }
         if authorizedQuit || !overlayVisible || !requireAuthentication { return .terminateNow }
         if authenticating { return .terminateCancel }
         // Handle Dock Quit and ordinary system termination requests through the same gate.
@@ -576,6 +666,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
         return .terminateCancel
     }
     func writeDiagnostics() {
+        lastDiagnostics = ProcessInfo.processInfo.systemUptime
         let frames = NSScreen.screens.map { ["x": $0.frame.minX, "y": $0.frame.minY, "width": $0.frame.width, "height": $0.frame.height] }
         let state: [String: Any] = ["overlayVisible": overlayVisible, "theme": theme.rawValue,
             "windowCount": windows.count, "displayFrames": frames, "powerAssertions": awake.ids.count,
@@ -598,7 +689,7 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopTouchID()
         authenticating = false; authentication.cancel()
-        idleTimer?.invalidate(); animationTimer?.invalidate(); destroyWindows(); awake.release(); overlayVisible = false; writeDiagnostics()
+        idleTimer?.invalidate(); overlayVisible = false; syncPlayback(); destroyWindows(); awake.release(); writeDiagnostics()
         hotKeyRegistration.unregister(); if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)

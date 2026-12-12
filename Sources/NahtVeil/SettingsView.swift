@@ -7,6 +7,7 @@ struct ScenePreview: NSViewRepresentable {
     let brightness: Double
     func makeNSView(context: Context) -> PreviewView { PreviewView(theme: theme, brightness: brightness) }
     func updateNSView(_ view: PreviewView, context: Context) {
+        guard view.theme != theme || view.brightness != brightness else { return }
         view.theme = theme; view.brightness = brightness; view.needsDisplay = true
     }
 }
@@ -81,7 +82,7 @@ struct SettingsView: View {
                             Toggle(controller.t("Display layout", "Bố cục màn hình"), isOn: $layoutPreview)
                         }
                         LiveScenePreview(theme: controller.theme, brightness: controller.brightness, layout: layoutPreview,
-                                         info: controller.infoOverlay)
+                                         info: controller.infoOverlay, framesPerSecond: controller.previewFPS)
                             .frame(height: 420).clipShape(RoundedRectangle(cornerRadius: 15))
                         Text(controller.t("Preview only — your desktop stays interactive.", "Chỉ xem trước — màn hình làm việc vẫn thao tác bình thường."))
                             .font(.caption).foregroundStyle(.secondary)
@@ -137,11 +138,19 @@ struct SettingsView: View {
                             .font(.system(.callout, design: .monospaced)).frame(width: 40, alignment: .trailing)
                     }
                     Divider().opacity(0.4)
+                    settingRow(controller.t("Allow URL commands", "Cho phép lệnh qua URL"), icon: "link") {
+                        Toggle("", isOn: $controller.allowURLCommands).labelsHidden().toggleStyle(.switch)
+                    }
+                    Text(controller.t("Other apps can request Show, Hide, Toggle and Settings. Dismissal still requires authentication when enabled.",
+                                      "Ứng dụng khác có thể yêu cầu bật, tắt, chuyển trạng thái và mở cài đặt. Khi bật xác thực, tắt lớp phủ vẫn phải xác thực."))
+                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18).padding(.bottom, 12)
+                    Divider().opacity(0.4)
                     settingRow(controller.t("Allow NahtHub to turn it on", "Cho phép NahtHub bật lớp phủ"), icon: "antenna.radiowaves.left.and.right") {
                         Toggle("", isOn: $controller.allowNahtHub).labelsHidden().toggleStyle(.switch)
                     }
                     HStack {
-                        Text(controller.t("Your paired devices can turn the veil on from anywhere, never off.", "Thiết bị đã ghép bật được lớp phủ từ xa, không tắt được."))
+                        Text(controller.t("NahtHub and other apps on this Mac can use the show-only URL.", "NahtHub và ứng dụng khác trên Mac có thể dùng URL này để bật lớp phủ. URL này không thể tắt lớp phủ."))
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
                     }.padding(.horizontal, 18).padding(.bottom, 12)
@@ -188,6 +197,14 @@ struct SettingsView: View {
                         }.font(.caption).padding(.horizontal, 18).padding(.bottom, 12)
                     }
                     Divider().opacity(0.4)
+                    if controller.hasUpdater {
+                        settingRow(controller.t("Check automatically", "Tự động kiểm tra cập nhật"), icon: "arrow.down.circle") {
+                            Button(controller.t("Check for Updates…", "Kiểm tra cập nhật…"), action: controller.checkForUpdates)
+                            Toggle("", isOn: Binding(get: { controller.automaticUpdates }, set: controller.setAutomaticUpdates))
+                                .labelsHidden().toggleStyle(.switch)
+                        }
+                        Divider().opacity(0.4)
+                    }
                     settingRow(controller.t("Language", "Ngôn ngữ"), icon: "globe") {
                         Picker("", selection: $controller.language) {
                             ForEach(AppLanguage.allCases, id: \.rawValue) { Text($0.label).tag($0) }
@@ -221,7 +238,7 @@ struct SettingsView: View {
         let message = Binding<String>(get: { controller.customMessage },
             set: { controller.customMessage = String($0.prefix(InfoOverlayConfig.messageLimit)) })
         return VStack(alignment: .leading, spacing: 18) {
-            LiveScenePreview(theme: controller.theme, brightness: controller.brightness, layout: false, info: controller.infoOverlay,
+            LiveScenePreview(theme: controller.theme, brightness: controller.brightness, layout: false, info: controller.infoOverlay, framesPerSecond: controller.previewFPS,
                              onVerticalChange: { controller.infoVertical = $0 })
                 .aspectRatio(primary.width / max(1, primary.height), contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 15))

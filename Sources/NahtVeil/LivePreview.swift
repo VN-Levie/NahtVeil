@@ -6,12 +6,19 @@ struct LiveScenePreview: NSViewRepresentable {
     let brightness: Double
     let layout: Bool
     var info = InfoOverlayConfig(showClock: false, showDate: false)
+    var framesPerSecond: Int = 12
     /// When set, dragging in the preview moves the clock group up or down.
     var onVerticalChange: ((Double) -> Void)?
     func makeNSView(context: Context) -> LivePreviewView { LivePreviewView(theme: theme, brightness: brightness, layout: layout) }
     func updateNSView(_ view: LivePreviewView, context: Context) {
+        let changed = view.theme != theme || view.brightness != brightness || view.layout != layout || view.info != info
         view.theme = theme; view.brightness = brightness; view.layout = layout; view.info = info
-        view.onVerticalChange = onVerticalChange; view.window?.invalidateCursorRects(for: view); view.needsDisplay = true
+        view.onVerticalChange = onVerticalChange
+        view.framesPerSecond = framesPerSecond
+        if changed {
+            view.window?.invalidateCursorRects(for: view)
+            view.needsDisplay = true
+        }
     }
 }
 final class LivePreviewView: NSView {
@@ -24,17 +31,52 @@ final class LivePreviewView: NSView {
     private var dragging = false
     private let epoch = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
+    private var observers: [NSObjectProtocol] = []
+    var framesPerSecond = 12 {
+        didSet { if framesPerSecond != oldValue { syncAnimation() } }
+    }
+    var isAnimating: Bool { timer?.isValid == true }
     init(theme: VeilTheme, brightness: Double, layout: Bool) {
         self.theme = theme; self.brightness = brightness; self.layout = layout
         super.init(frame: .zero); wantsLayer = true
     }
     required init?(coder: NSCoder) { fatalError("Unsupported initializer") }
     override func viewDidMoveToWindow() {
-        timer?.invalidate(); timer = nil
-        if window != nil {
-            timer = Timer(timeInterval: 1.0 / 12, repeats: true) { [weak self] _ in self?.needsDisplay = true }
-            RunLoop.main.add(timer!, forMode: .common)
+        super.viewDidMoveToWindow()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
+        if let window {
+            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                         NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.syncAnimation() }
+                })
+            }
         }
+        syncAnimation()
+    }
+    override func viewDidHide() { super.viewDidHide(); syncAnimation() }
+    override func viewDidUnhide() { super.viewDidUnhide(); syncAnimation() }
+
+    private var shouldAnimate: Bool {
+        guard let window else { return false }
+        return framesPerSecond > 0 && !isHiddenOrHasHiddenAncestor && window.isVisible &&
+            !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+
+    private func syncAnimation() {
+        guard shouldAnimate else { timer?.invalidate(); timer = nil; return }
+        let interval = 1 / Double(framesPerSecond)
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let clock = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            guard let self, self.shouldAnimate else { timer.invalidate(); self?.timer = nil; return }
+            self.needsDisplay = true
+        }
+        clock.tolerance = interval * 0.06
+        timer = clock
+        RunLoop.main.add(clock, forMode: .common)
+        needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
         let elapsed = ProcessInfo.processInfo.systemUptime - epoch
@@ -87,5 +129,8 @@ final class LivePreviewView: NSView {
         info.vertical = value; needsDisplay = true
         onVerticalChange?(value)
     }
-    deinit { timer?.invalidate() }
+    deinit {
+        timer?.invalidate()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
 }

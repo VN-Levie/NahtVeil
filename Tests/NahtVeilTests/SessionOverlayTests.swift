@@ -39,9 +39,25 @@ final class SessionOverlayTests: XCTestCase {
         }
         controller.showOverlay(reason: "test")
         XCTAssertTrue(controller.overlayVisible)
+        XCTAssertTrue(controller.isAnimating)
+        XCTAssertEqual(controller.previewFPS, 0)
+        XCTAssertFalse(controller.canBeginUpdate())
+        controller.updateRelaunching = true
+        XCTAssertEqual(controller.applicationShouldTerminate(NSApp), .terminateCancel)
+        XCTAssertFalse(controller.updateRelaunching)
+        let beforeSleep = try XCTUnwrap(controller.primaryCover)
+        controller.setDisplaysSleeping(true)
+        controller.screensChanged()
+        XCTAssertTrue(controller.primaryCover === beforeSleep)
+        XCTAssertFalse(controller.isAnimating)
+        XCTAssertTrue(controller.overlayVisible)
+        controller.setDisplaysSleeping(false)
+        XCTAssertFalse(controller.primaryCover === beforeSleep)
+        XCTAssertTrue(controller.isAnimating)
         let originalCovers = NSApp.windows.filter { $0 is CoverWindow }
         for event: SessionActivityMonitor.Event in [.screenLocked, .sessionInactive, .willSleep, .didWake, .sessionActive] {
             controller.receiveSessionEvent(event)
+            XCTAssertFalse(controller.isAnimating)
             XCTAssertTrue(controller.overlayVisible, "An existing cover must survive \(event)")
             let state = try diagnostics(directory)
             XCTAssertEqual(state["powerAssertions"] as? Int, 0)
@@ -51,12 +67,20 @@ final class SessionOverlayTests: XCTestCase {
         XCTAssertEqual(Set(NSApp.windows.filter { $0 is CoverWindow }.map(ObjectIdentifier.init)),
             Set(originalCovers.map(ObjectIdentifier.init)), "Display changes must not rebuild covers while locked")
         controller.receiveSessionEvent(.screenUnlocked)
+        XCTAssertTrue(controller.isAnimating)
         XCTAssertTrue(controller.overlayVisible, "Unlocking macOS must not dismiss NahtVeil")
         let state = try diagnostics(directory)
         XCTAssertEqual(state["sessionBlocksActivation"] as? Bool, false)
         XCTAssertEqual(state["powerAssertions"] as? Int, 2)
         XCTAssertTrue(originalCovers.allSatisfy { !$0.isVisible }, "Deferred layout should replace old covers after unlocking")
         controller.hideOverlay(reason: "test-dismissal")
+        XCTAssertFalse(controller.isAnimating)
+        controller.setLowPower(true)
+        XCTAssertEqual(controller.previewFPS, 6)
+        controller.setLowPower(false)
+        XCTAssertEqual(controller.previewFPS, 12)
+        controller.receiveSessionEvent(.willSleep)
+        XCTAssertEqual(controller.previewFPS, 0)
         XCTAssertFalse(controller.overlayVisible)
     }
 

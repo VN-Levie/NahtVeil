@@ -1,16 +1,47 @@
-#!/bin/zsh
+#!/bin/bash
 set -euo pipefail
-cd "${0:A:h:h}"
-swift build -c release
-bundle="${PWD}/dist/NahtVeil.app"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-mkdir -p "$bundle/Contents/Resources/Variants"
-cp .build/release/NahtVeil "$bundle/Contents/MacOS/NahtVeil"
-cp Resources/Info.plist "$bundle/Contents/Info.plist"
-cp Resources/Brand/Variants/portalN.icns "$bundle/Contents/Resources/AppIcon.icns"
-cp Resources/Brand/MenuIcon.png Resources/Brand/MenuIcon@2x.png "$bundle/Contents/Resources/"
-cp Resources/Brand/Variants/*.icns Resources/Brand/Variants/*-MenuIcon*.png "$bundle/Contents/Resources/Variants/"
-xattr -cr "$bundle"
-codesign --force --sign - "$bundle"
-codesign --verify --deep --strict "$bundle"
+cd "$(dirname "$0")/.."
+args=(--disable-keychain --disable-netrc -c release)
+case "${1:-}" in
+    --universal) args+=(--arch arm64 --arch x86_64) ;;
+    ""|--native) ;;
+    *) echo "Usage: scripts/build-app.sh [--native|--universal]" >&2; exit 2 ;;
+esac
+swift build "${args[@]}"
+bin="$(swift build "${args[@]}" --show-bin-path)/NahtVeil"
+mkdir -p dist
+stage="$(mktemp -d "$PWD/dist/.build-veil.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/NahtVeil.app"
+dst="$PWD/dist/NahtVeil.app"
+resources="$bundle/Contents/Resources"
+exe="$bundle/Contents/MacOS/NahtVeil"
+mkdir -p "$bundle/Contents/MacOS" "$resources/Variants"
+cp "$bin" "$exe"
+cp Resources/Info.plist "$bundle/Contents/"
+cp Resources/Brand/Variants/portalN.icns "$resources/AppIcon.icns"
+cp Resources/Brand/MenuIcon.png Resources/Brand/MenuIcon@2x.png "$resources/"
+cp Resources/Brand/Variants/*.icns Resources/Brand/Variants/*-MenuIcon*.png "$resources/Variants/"
+cp LICENSE ARTWORK.md "$resources/"
+if codesign -d "$exe" >/dev/null 2>&1; then codesign --remove-signature "$exe"; fi
+xcrun strip -S "$exe"
+identity="${NAHTVEIL_SIGN_IDENTITY:-$(git config --local --get nahtveil.signingIdentity || true)}"
+identity="${identity:--}"
+scripts/embed-sparkle.sh "$bundle" "$identity"
+if LC_ALL=C grep -aE '/Users/|/home/|/private/var/|/var/folders/' "$exe" >/dev/null; then
+    echo 'Build contains a local path. Refusing to package.' >&2
+    exit 1
+fi
 plutil -lint "$bundle/Contents/Info.plist"
+codesign --force --sign "$identity" --identifier com.nahtsoft.NahtVeil "$bundle"
+codesign --verify --deep --strict --all-architectures "$bundle"
+if [ -e "$dst" ]; then
+    test ! -L "$dst"
+    test "$(plutil -extract CFBundleIdentifier raw "$dst/Contents/Info.plist")" = com.nahtsoft.NahtVeil
+    if ps -axo comm= | grep -Fx "$dst/Contents/MacOS/NahtVeil" >/dev/null; then
+        echo 'Build output is running. Quit the development copy first.' >&2; exit 1
+    fi
+    mv "$dst" "$stage/previous.app"
+fi
+mv "$bundle" "$dst" || { if [ -d "$stage/previous.app" ]; then mv "$stage/previous.app" "$dst"; fi; exit 1; }
+echo "Built $dst"

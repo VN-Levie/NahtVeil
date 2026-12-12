@@ -28,7 +28,10 @@ enum VeilTheme: String, CaseIterable, Codable {
 /// Curves, surface details, gradients, and diagonal strokes use that finer grid.
 /// No timers, random generators, cached images, or mutable state live here.
 enum PixelSceneRenderer {
-    static func draw(theme: VeilTheme, in bounds: NSRect, time: Double, seed: Double, brightness: Double) {
+    enum Pass { case complete, artwork, atmosphere }
+
+    static func draw(theme: VeilTheme, in bounds: NSRect, time: Double, seed: Double, brightness: Double,
+                     pass: Pass = .complete) {
         guard bounds.width > 0, bounds.height > 0,
               let graphics = NSGraphicsContext.current else { return }
         let context = graphics.cgContext
@@ -62,6 +65,10 @@ enum PixelSceneRenderer {
         let canvas = Canvas(context: context,
                             brightness: brightness.isFinite ? brightness : 0.6,
                             time: t, seed: s)
+        if pass == .atmosphere {
+            canvas.atmosphere(theme: theme)
+            return
+        }
         switch theme {
         case .moonPond: moonPond(canvas, t, s)
         case .rainCity: rainCity(canvas, t, s)
@@ -69,7 +76,7 @@ enum PixelSceneRenderer {
         case .starVoyage: starVoyage(canvas, t, s)
         case .meteorShower: meteorShower(canvas, t, s)
         }
-        canvas.atmosphere(theme: theme)
+        if pass == .complete { canvas.atmosphere(theme: theme) }
     }
 
     private struct Canvas {
