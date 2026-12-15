@@ -34,13 +34,20 @@ plutil -replace SUPublicEDKey -string "$key" "$plist"
 for option in SUEnableAutomaticChecks SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
     plutil -replace "$option" -bool YES "$plist"
 done
-for option in SUAllowsAutomaticUpdates SUAutomaticallyUpdate SUSendProfileInfo; do
+for option in SUAllowsPackageUpdates SUAllowsAutomaticUpdates SUAutomaticallyUpdate SUSendProfileInfo; do
     plutil -replace "$option" -bool NO "$plist"
 done
 plutil -replace SUScheduledCheckInterval -integer 86400 "$plist"
 # Sign from the inside out, preserving Sparkle's helper entitlements.
 b="$fw/Versions/B"
+# Teamless local signatures cannot satisfy hardened library validation.
+# Probe the embedded framework before signing its nested executables.
+codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements --timestamp=none "$fw"
+runtime=()
+if codesign -dv "$fw" 2>&1 | grep -E '^TeamIdentifier=[A-Z0-9]{10}$' >/dev/null; then
+    runtime=(--options runtime)
+fi
 for part in "$b"/XPCServices/*.xpc "$b/Autoupdate" "$b/Updater.app" "$fw"; do
-    codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements --timestamp=none "$part"
+    codesign --force ${runtime[@]+"${runtime[@]}"} --sign "$identity" --preserve-metadata=identifier,entitlements --timestamp=none "$part"
 done
 codesign --verify --strict --deep "$fw"

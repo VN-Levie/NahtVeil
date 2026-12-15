@@ -17,7 +17,8 @@ let account = args[2]
 let search: [String: Any] = [
     kSecClass as String: kSecClassGenericPassword,
     kSecAttrService as String: "vn.nahtsoft.release.ed25519.v1",
-    kSecAttrAccount as String: account
+    // Retain the original Keychain item. The signed feed still uses the new ID.
+    kSecAttrAccount as String: account == "vip.melab.nahtsoft.veil" ? "com.nahtsoft.NahtVeil" : account
 ]
 typealias Key = Curve25519.Signing.PrivateKey
 if args[1] == "init" {

@@ -33,11 +33,19 @@ if LC_ALL=C grep -aE '/Users/|/home/|/private/var/|/var/folders/' "$exe" >/dev/n
     exit 1
 fi
 plutil -lint "$bundle/Contents/Info.plist"
-codesign --force --sign "$identity" --identifier com.nahtsoft.NahtVeil "$bundle"
+runtime=()
+# Self-signed fallback builds have no Apple Team ID for library validation.
+if codesign -dv "$bundle/Contents/Frameworks/Sparkle.framework" 2>&1 | grep -E '^TeamIdentifier=[A-Z0-9]{10}$' >/dev/null; then
+    runtime=(--options runtime)
+fi
+codesign --force --sign "$identity" ${runtime[@]+"${runtime[@]}"} --identifier vip.melab.nahtsoft.veil "$bundle"
 codesign --verify --deep --strict --all-architectures "$bundle"
 if [ -e "$dst" ]; then
     test ! -L "$dst"
-    test "$(plutil -extract CFBundleIdentifier raw "$dst/Contents/Info.plist")" = com.nahtsoft.NahtVeil
+    case "$(plutil -extract CFBundleIdentifier raw "$dst/Contents/Info.plist")" in
+        com.nahtsoft.NahtVeil|vip.melab.nahtsoft.veil) ;;
+        *) echo 'Unexpected app in dist.' >&2; exit 1 ;;
+    esac
     if ps -axo comm= | grep -Fx "$dst/Contents/MacOS/NahtVeil" >/dev/null; then
         echo 'Build output is running. Quit the development copy first.' >&2; exit 1
     fi

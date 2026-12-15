@@ -6,7 +6,7 @@ Step away from your Mac without interrupting desktop automation. NahtVeil covers
 
 Show the time, date or a short message, and choose whether dismissing the cover requires Touch ID or your Mac password.
 
-**[Download NahtVeil 1.1.0 for Mac](https://github.com/VN-Levie/NahtVeil/releases/download/v1.1.0/NahtVeil-1.1.0-macOS-universal.zip)** · macOS 13 or later · Apple Silicon and Intel · English and Vietnamese
+**[Download NahtVeil for Mac](https://github.com/VN-Levie/NahtVeil/releases/latest)** · macOS 13 or later · Apple Silicon and Intel · English and Vietnamese
 
 ![Moonlit Pond, with koi and reflections under a full moon](docs/previews/moonPond.png)
 
@@ -20,11 +20,13 @@ Show the time, date or a short message, and choose whether dismissing the cover 
 
 1. Download the Universal ZIP from [GitHub Releases](https://github.com/VN-Levie/NahtVeil/releases/latest). Extract it and move **NahtVeil.app** to your Applications folder.
 2. For an upgrade from 1.0.x, dismiss the veil, quit the old app from its menu, and replace it in the same folder. Keep a single installed copy. Check **Launch at login** after this first upgrade.
-3. Open NahtVeil. The published app is signed with a fixed local certificate and has no Apple notarization. macOS may require first-open confirmation. See [Apple’s guidance](https://support.apple.com/102445). Managed Macs may restrict installation.
+3. Open NahtVeil. The published app is signed with Apple Development and has no Apple notarization. macOS may require first-open confirmation. See [Apple’s guidance](https://support.apple.com/102445). Managed Macs may restrict installation.
 
 From 1.1.0, use **Check for Updates…** in the menu bar or Settings. The app checks GitHub daily unless you turn off **Check Automatically**. Installation requires confirmation. Dismiss the veil and finish authentication or shortcut recording first. If the session becomes unavailable during an update, check again once you return.
 
-**Tiếng Việt** — Tải ZIP, giải nén và kéo ứng dụng vào Applications. Nếu đang dùng 1.0.x, tắt lớp phủ và thoát bản cũ trước khi thay. Chọn **Settings → Language → Tiếng Việt**. Từ 1.1.0, chọn **Kiểm tra cập nhật…** trong menu hoặc Cài đặt.
+Version 1.1.2 imports saved settings on first launch and preserves your MeLab choices. Check **Launch at login**, **Authenticate to dismiss** and your shortcut after updating. An unreadable authentication setting defaults to requiring authentication.
+
+**Tiếng Việt** — Bản 1.1.2 tự chuyển cài đặt trước khi bật lớp phủ. Kiểm tra lại phím tắt và tùy chọn xác thực khi tắt lớp phủ. Tải ZIP, giải nén và kéo ứng dụng vào Applications. Nếu đang dùng 1.0.x, tắt lớp phủ và thoát bản cũ trước khi thay. Chọn **Settings → Language → Tiếng Việt**. Từ 1.1.0, chọn **Kiểm tra cập nhật…** trong menu hoặc Cài đặt.
 
 ## Use the veil
 
@@ -65,4 +67,4 @@ Update checks and downloads contact GitHub over HTTPS. The update feed and ZIP h
 
 Build with Xcode and Swift 6 using `./scripts/build-app.sh --universal`. See [build and test instructions](QA.md) for local signing, packaging and verification.
 
-The application code is available under the [MIT license](LICENSE), with [exceptions for artwork, scene definitions and branding](ARTWORK.md). The app bundles [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1) and its [license notices](https://github.com/sparkle-project/Sparkle/blob/2.10.1/LICENSE).
+The application code is available under the [MIT license](LICENSE), with [exceptions for artwork, scene definitions and branding](ARTWORK.md). The app bundles [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0) and its [license notices](https://github.com/sparkle-project/Sparkle/blob/2.11.0/LICENSE).

@@ -6,6 +6,7 @@ struct Launcher {
         if let index = CommandLine.arguments.firstIndex(of: "--render-previews"), CommandLine.arguments.count > index + 1 {
             renderPreviews(at: URL(fileURLWithPath: CommandLine.arguments[index + 1])); return
         }
+        PreferenceMigration.prepareForLaunch()
         let app = NSApplication.shared
         let controller = AppController()
         app.delegate = controller

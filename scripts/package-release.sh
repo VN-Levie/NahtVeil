@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 app=dist/NahtVeil.app
 plist="$app/Contents/Info.plist"
 version="$(plutil -extract CFBundleShortVersionString raw "$plist")"
-test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.nahtsoft.NahtVeil
+test "$(plutil -extract CFBundleIdentifier raw "$plist")" = vip.melab.nahtsoft.veil
 for field in CFBundleVersion CFBundleShortVersionString LSMinimumSystemVersion; do
     test "$(plutil -extract "$field" raw "$plist")" = "$(plutil -extract "$field" raw Resources/Info.plist)"
 done
@@ -13,7 +13,7 @@ case "$(lipo -archs "$app/Contents/MacOS/NahtVeil")" in
     *) echo 'Build with --universal before publishing.' >&2; exit 1 ;;
 esac
 codesign --verify --deep --strict --all-architectures "$app"
-identity="$(git config --local --get nahtveil.signingIdentity || true)"
+identity="${NAHTVEIL_SIGN_IDENTITY:-$(git config --local --get nahtveil.signingIdentity || true)}"
 [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo 'Configure the release certificate fingerprint in nahtveil.signingIdentity.' >&2; exit 1; }
 stage="$(mktemp -d "$PWD/dist/.release-veil.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
